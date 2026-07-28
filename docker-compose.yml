@@ -1,0 +1,7 @@
+services:
+  nova-agent:
+    build: .
+    container_name: nova-agent
+    env_file:
+      - .env
+    command: python -m nova_agent.main

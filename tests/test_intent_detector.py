@@ -1,0 +1,15 @@
+from nova_agent.models.intent import Intent
+from nova_agent.models.message import IncomingMessage
+from nova_agent.services.intent_detector import IntentDetector
+
+
+def test_detect_expense_intent() -> None:
+    detector = IntentDetector()
+    message = IncomingMessage(user_id=1, chat_id=1, text="I spent 30 euro on fuel")
+    assert detector.detect(message) == Intent.CREATE_EXPENSE
+
+
+def test_detect_chat_intent() -> None:
+    detector = IntentDetector()
+    message = IncomingMessage(user_id=1, chat_id=1, text="Hello")
+    assert detector.detect(message) == Intent.CHAT
