@@ -17,6 +17,9 @@ class Settings(BaseSettings):
     default_ai_provider: str = Field(default="openai", alias="DEFAULT_AI_PROVIDER")
     openai_api_key: str = Field(default="", alias="OPENAI_API_KEY")
     openai_model: str = Field(default="gpt-4o-mini", alias="OPENAI_MODEL")
+    default_stt_provider: str = Field(default="groq", alias="DEFAULT_STT_PROVIDER")
+    stt_model: str = Field(default="whisper-large-v3-turbo", alias="STT_MODEL")
+    stt_timeout_seconds: float = Field(default=25.0, alias="STT_TIMEOUT_SECONDS")
 
 
 @lru_cache(maxsize=1)

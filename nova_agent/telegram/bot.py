@@ -6,7 +6,7 @@ from telegram.ext import Application, CommandHandler, MessageHandler, filters
 from telegram.ext import ContextTypes
 
 from nova_agent.config.settings import Settings
-from nova_agent.telegram.handlers import on_text_message
+from nova_agent.telegram.handlers import on_text_message, on_voice_message
 from nova_agent.telegram.service import TelegramService
 
 logger = logging.getLogger(__name__)
@@ -33,6 +33,12 @@ def build_telegram_app(settings: Settings, telegram_service: TelegramService) ->
         MessageHandler(
             filters.TEXT & ~filters.COMMAND,
             partial(on_text_message, telegram_service=telegram_service),
+        )
+    )
+    app.add_handler(
+        MessageHandler(
+            filters.VOICE,
+            partial(on_voice_message, telegram_service=telegram_service),
         )
     )
     app.add_error_handler(on_error)
