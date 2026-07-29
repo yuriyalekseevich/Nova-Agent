@@ -64,10 +64,35 @@ Set values in .env:
 - TELEGRAM_BOT_TOKEN=...
 - OPENAI_API_KEY=...
 
-4. Run:
+4. Run from the repository root:
 
 ```bash
-python -m nova_agent.main
+python3 -m nova_agent.main
+```
+
+## Run commands (quick reference)
+
+Use these commands from [README.md](README.md) project root:
+
+```bash
+source .venv/bin/activate
+python3 -m nova_agent.main
+```
+
+## Why `npm run dev` fails
+
+This repository is a Python project and does not include a `package.json`, so `npm` commands are not applicable.
+
+Use Python entrypoints instead:
+
+```bash
+python3 -m nova_agent.main
+```
+
+## Run with Docker
+
+```bash
+docker compose up --build
 ```
 
 ## Testing
@@ -95,4 +120,3 @@ Current placeholders already exist for:
 - EmailService
 
 You can add RAG and tool calling by extending MessageRouterService and AIProvider contracts.
-# Nova-Agent
