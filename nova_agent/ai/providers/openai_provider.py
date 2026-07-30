@@ -1,11 +1,13 @@
 import logging
 
 from openai import AsyncOpenAI
+from openai.types.chat import ChatCompletionMessageParam
 
 from nova_agent.ai.prompts import SYSTEM_PROMPT, build_context_prompt
 from nova_agent.ai.providers.base import AIProvider
 from nova_agent.config.constants import HELLO_FALLBACK_RESPONSE
 from nova_agent.config.settings import Settings
+from nova_agent.models.context import RequestContext
 from nova_agent.models.message import IncomingMessage
 
 logger = logging.getLogger(__name__)
@@ -32,7 +34,7 @@ class OpenAIProvider(AIProvider):
     def name(self) -> str:
         return "openai"
 
-    async def generate(self, message: IncomingMessage, context: dict[str, str]) -> str:
+    async def generate(self, message: IncomingMessage, context: RequestContext) -> str:
         try:
             logger.info("openai_provider_request_started model=%s", self._settings.openai_model)
             completion = await self._client.chat.completions.create(
@@ -53,10 +55,10 @@ class OpenAIProvider(AIProvider):
     def _build_messages(
         self,
         message: IncomingMessage,
-        context: dict[str, str],
-    ) -> list[dict[str, str]]:
-        messages = [{"role": "system", "content": SYSTEM_PROMPT}]
-        if context:
-            messages.append({"role": "system", "content": build_context_prompt(context)})
-        messages.append({"role": "user", "content": message.text})
-        return messages
+        context: RequestContext,
+    ) -> list[ChatCompletionMessageParam]:
+        return [
+            {"role": "system", "content": SYSTEM_PROMPT},
+            {"role": "system", "content": build_context_prompt(context.to_prompt_variables())},
+            {"role": "user", "content": message.text},
+        ]

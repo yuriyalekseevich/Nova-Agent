@@ -5,10 +5,14 @@ from nova_agent.ai.service import AIService
 from nova_agent.config.settings import get_settings
 from nova_agent.core.exceptions import ConfigurationError
 from nova_agent.core.logging import configure_logging
+from nova_agent.models.intent import Intent
 from nova_agent.services.context_service import ContextService
-from nova_agent.services.future.calendar_service import CalendarService
-from nova_agent.services.future.expense_service import ExpenseService
-from nova_agent.services.future.task_service import TaskService
+from nova_agent.services.handlers.calendar_handler import CalendarHandler
+from nova_agent.services.handlers.chat_handler import ChatHandler
+from nova_agent.services.handlers.expense_handler import ExpenseHandler
+from nova_agent.services.handlers.greeting_handler import GreetingHandler
+from nova_agent.services.handlers.registry import IntentHandlerRegistry
+from nova_agent.services.handlers.task_handler import TaskHandler
 from nova_agent.stt.providers.groq_stt_provider import GroqSttProvider
 from nova_agent.stt.service import SttService
 from nova_agent.services.intent_detector import IntentDetector
@@ -38,13 +42,26 @@ def create_and_run_app() -> None:
     context_service = ContextService(timezone_name=settings.default_timezone)
     intent_detector = IntentDetector()
 
+    chat_handler = ChatHandler(ai_service=ai_service)
+    handler_registry = IntentHandlerRegistry(
+        handlers={
+            Intent.CHAT: chat_handler,
+            Intent.GREETING: GreetingHandler(),
+            Intent.CREATE_EVENT: CalendarHandler(),
+            Intent.CREATE_EXPENSE: ExpenseHandler(),
+            Intent.CREATE_TASK: TaskHandler(),
+        },
+        fallback_handler=chat_handler,
+    )
+    logger.info(
+        "intent_handlers_registered intents=%s",
+        ",".join(intent.value for intent in handler_registry.registered_intents),
+    )
+
     router = MessageRouterService(
-        ai_service=ai_service,
         context_service=context_service,
         intent_detector=intent_detector,
-        calendar_service=CalendarService(),
-        expense_service=ExpenseService(),
-        task_service=TaskService(),
+        handler_registry=handler_registry,
     )
     telegram_service = TelegramService(router=router, stt_service=stt_service)
 

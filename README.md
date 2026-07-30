@@ -9,7 +9,7 @@ For detailed information about the project strategy, data flow, and roadmap, ple
 The project follows clean boundaries so you can evolve from a bot to a full agent platform:
 
 - telegram layer: transport only (receive/send messages)
-- services layer: routing, intent detection, orchestration
+- services layer: routing, intent detection, context building, intent handlers
 - ai layer: provider abstraction + OpenAI implementation
 - config layer: typed environment settings
 - models layer: domain schemas
@@ -17,7 +17,10 @@ The project follows clean boundaries so you can evolve from a bot to a full agen
 
 ### MVP flow
 
-Telegram message -> TelegramService -> MessageRouterService -> AIService -> OpenAIProvider -> Telegram reply
+Telegram message -> TelegramService -> MessageRouterService -> IntentHandler -> AIService -> OpenAIProvider -> Telegram reply
+
+The router never branches on intent. It detects the intent, builds a `RequestContext`
+once, resolves a handler from `IntentHandlerRegistry`, and delegates.
 
 ### Agent Brain next flow
 
@@ -31,6 +34,7 @@ Message -> Intent Detection -> Decision -> Tool Execution -> Response
 - nova_agent/telegram/
 - nova_agent/ai/
 - nova_agent/services/
+- nova_agent/services/handlers/
 - nova_agent/models/
 - tests/
 
@@ -111,14 +115,19 @@ Telegram handlers do not contain business logic. They only:
 - pass payload to TelegramService
 - send back response
 
-## Future-ready extension points
+## Adding a new capability
 
-Current placeholders already exist for:
+Intent dispatch is open for extension and closed for modification, so a new
+capability never requires editing the router:
 
-- CalendarService
-- ExpenseService
-- TaskService
-- MemoryService
-- EmailService
+1. Add a member to `Intent` (nova_agent/models/intent.py).
+2. Teach `IntentDetector` to recognise it.
+3. Implement a handler satisfying the `IntentHandler` protocol
+   (nova_agent/services/handlers/base.py). Every handler receives the shared
+   `RequestContext`, so the current timezone-aware datetime is always available.
+4. Register the handler in `create_and_run_app` (nova_agent/core/app.py).
 
-You can add RAG and tool calling by extending MessageRouterService and AIProvider contracts.
+Unregistered intents fall back to the chat handler, so shipping step 1 without
+step 4 degrades gracefully instead of failing.
+
+Stub handlers already exist for Calendar, Expense and Task intents.

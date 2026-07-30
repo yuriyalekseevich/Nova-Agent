@@ -2,6 +2,7 @@ from datetime import datetime
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from nova_agent.core.exceptions import ConfigurationError
+from nova_agent.models.context import RequestContext
 from nova_agent.models.message import IncomingMessage
 
 
@@ -13,13 +14,11 @@ class ContextService:
             raise ConfigurationError(f"Unknown timezone '{timezone_name}'") from exc
         self._timezone_name = timezone_name
 
-    async def build_context(self, message: IncomingMessage) -> dict[str, str]:
+    async def build_context(self, message: IncomingMessage) -> RequestContext:
         # Placeholder for future memory, profile and RAG context stitching.
-        now = datetime.now(self._timezone)
-        return {
-            "user_id": str(message.user_id),
-            "chat_id": str(message.chat_id),
-            "timezone": self._timezone_name,
-            "current_datetime": now.isoformat(timespec="seconds"),
-            "current_weekday": now.strftime("%A"),
-        }
+        return RequestContext(
+            user_id=message.user_id,
+            chat_id=message.chat_id,
+            current_datetime=datetime.now(self._timezone),
+            timezone=self._timezone_name,
+        )

@@ -11,7 +11,7 @@ This project strictly adheres to **Clean Architecture** and **SOLID** principles
 
 ## 3. Layer Definitions
 *   **Telegram Layer (`nova_agent/telegram/`):** Pure transport. Reads incoming messages, extracts payloads, passes them to services, and sends responses back. **No business logic allowed here.**
-*   **Services Layer (`nova_agent/services/`):** The "Brain" of the operation. Handles intent detection, routing, context building, and orchestrating interactions between the AI and external APIs.
+*   **Services Layer (`nova_agent/services/`):** The "Brain" of the operation. Handles intent detection, routing, context building, and orchestrating interactions between the AI and external APIs. Dispatch is table-driven: `IntentHandlerRegistry` maps each `Intent` to an `IntentHandler` (`nova_agent/services/handlers/`), and every handler receives the same `RequestContext`, built once per request.
 *   **AI Layer (`nova_agent/ai/`):** Provider abstractions (OpenAI, Groq, Ollama) and prompt management. Handles tool calling/function execution.
 *   **Models Layer (`nova_agent/models/`):** Domain schemas (Pydantic/Dataclasses) ensuring strict data validation across all layers.
 *   **Core Layer (`nova_agent/core/`):** Application lifecycle, dependency injection (if any), logging setups, and custom exceptions.
@@ -27,7 +27,7 @@ Simple request-response cycle without tool execution.
 Introducing function calling for specific tasks (e.g., Calendar).
 1. `Message` -> `Intent Detection` 
 2. `AI Provider` determines a tool is needed (e.g., `add_calendar_event`).
-3. `Agent Orchestrator` pauses AI generation, executes the local Python function in `CalendarService`.
+3. `Agent Orchestrator` pauses AI generation, executes the local Python function in `CalendarHandler`.
 4. `Agent Orchestrator` feeds the execution result back to the `AI Provider`.
 5. `AI Provider` generates a natural language response based on the execution result.
 6. `Telegram Reply`
@@ -39,10 +39,11 @@ Introducing Vector Databases and long-term memory.
 ## 5. Development Roadmap & Extension Points
 The current structure includes placeholders for future domains:
 - [x] **Core AI Routing:** OpenAI/Groq integration.
-- [ ] **CalendarService:** Add/remove events (via Tool Calling + Google Calendar API/Local DB).
+- [x] **Intent Dispatch Registry:** `IntentHandler` protocol + registry, replacing branch-based routing.
+- [ ] **CalendarHandler:** Add/remove events (via Tool Calling + Google Calendar API/Local DB).
 - [ ] **MemoryService:** Storing user context, preferences, and long-term facts.
-- [ ] **TaskService:** To-do list management.
-- [ ] **ExpenseService:** Parsing text/voice to log financial transactions.
+- [ ] **TaskHandler:** To-do list management.
+- [ ] **ExpenseHandler:** Parsing text/voice to log financial transactions.
 - [ ] **EmailService:** Reading/Summarizing inboxes.
 
 ## 6. Coding Standards
