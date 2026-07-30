@@ -2,7 +2,7 @@ import logging
 
 from openai import AsyncOpenAI
 
-from nova_agent.ai.prompts import SYSTEM_PROMPT
+from nova_agent.ai.prompts import SYSTEM_PROMPT, build_context_prompt
 from nova_agent.ai.providers.base import AIProvider
 from nova_agent.config.constants import HELLO_FALLBACK_RESPONSE
 from nova_agent.config.settings import Settings
@@ -25,7 +25,7 @@ class OpenAIProvider(AIProvider):
 
         self._client = AsyncOpenAI(
             api_key=settings.openai_api_key,
-            base_url="https://api.groq.com/openai/v1"
+            base_url=settings.openai_base_url,
         )
 
     @property
@@ -33,19 +33,12 @@ class OpenAIProvider(AIProvider):
         return "openai"
 
     async def generate(self, message: IncomingMessage, context: dict[str, str]) -> str:
-        if message.text.strip().lower() in {"hello", "hi"}:
-            logger.info("openai_provider_short_circuit_greeting")
-            return HELLO_FALLBACK_RESPONSE
-
         try:
             logger.info("openai_provider_request_started model=%s", self._settings.openai_model)
             completion = await self._client.chat.completions.create(
                 model=self._settings.openai_model,
                 temperature=0.2,
-                messages=[
-                    {"role": "system", "content": SYSTEM_PROMPT},
-                    {"role": "user", "content": message.text},
-                ],
+                messages=self._build_messages(message=message, context=context),
             )
             content = completion.choices[0].message.content
             if not content:
@@ -56,3 +49,14 @@ class OpenAIProvider(AIProvider):
         except Exception as exc:  # pragma: no cover - provider/network errors
             logger.exception("openai_provider_request_failed_fallback error=%s", str(exc))
             return HELLO_FALLBACK_RESPONSE
+
+    def _build_messages(
+        self,
+        message: IncomingMessage,
+        context: dict[str, str],
+    ) -> list[dict[str, str]]:
+        messages = [{"role": "system", "content": SYSTEM_PROMPT}]
+        if context:
+            messages.append({"role": "system", "content": build_context_prompt(context)})
+        messages.append({"role": "user", "content": message.text})
+        return messages

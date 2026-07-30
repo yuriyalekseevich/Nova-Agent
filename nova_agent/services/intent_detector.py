@@ -5,12 +5,15 @@ from nova_agent.models.message import IncomingMessage
 
 
 class IntentDetector:
+    _greetings = frozenset({"hello", "hi"})
     _expense_pattern = re.compile(r"\b(spent|expense|cost|paid)\b", re.IGNORECASE)
     _task_pattern = re.compile(r"\b(task|todo|remind)\b", re.IGNORECASE)
     _event_pattern = re.compile(r"\b(meeting|event|calendar|schedule)\b", re.IGNORECASE)
 
     def detect(self, message: IncomingMessage) -> Intent:
         text = message.text.strip()
+        if text.lower() in self._greetings:
+            return Intent.GREETING
         if self._expense_pattern.search(text):
             return Intent.CREATE_EXPENSE
         if self._task_pattern.search(text):

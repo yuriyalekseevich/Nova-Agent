@@ -28,12 +28,14 @@ def create_and_run_app() -> None:
         raise ConfigurationError("TELEGRAM_BOT_TOKEN is required")
     if not settings.openai_api_key:
         raise ConfigurationError("OPENAI_API_KEY is required")
+    if not settings.openai_base_url:
+        raise ConfigurationError("OPENAI_BASE_URL is required")
 
     provider = OpenAIProvider(settings)
     stt_provider = GroqSttProvider(settings)
     ai_service = AIService(provider=provider)
     stt_service = SttService(provider=stt_provider)
-    context_service = ContextService()
+    context_service = ContextService(timezone_name=settings.default_timezone)
     intent_detector = IntentDetector()
 
     router = MessageRouterService(

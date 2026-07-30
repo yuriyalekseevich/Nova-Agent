@@ -9,7 +9,13 @@ def test_detect_expense_intent() -> None:
     assert detector.detect(message) == Intent.CREATE_EXPENSE
 
 
+def test_detect_greeting_intent() -> None:
+    detector = IntentDetector()
+    message = IncomingMessage(user_id=1, chat_id=1, text=" Hello ")
+    assert detector.detect(message) == Intent.GREETING
+
+
 def test_detect_chat_intent() -> None:
     detector = IntentDetector()
-    message = IncomingMessage(user_id=1, chat_id=1, text="Hello")
+    message = IncomingMessage(user_id=1, chat_id=1, text="Hello, how does gravity work?")
     assert detector.detect(message) == Intent.CHAT

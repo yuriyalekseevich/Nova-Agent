@@ -15,7 +15,9 @@ class Settings(BaseSettings):
     telegram_bot_token: str = Field(default="", alias="TELEGRAM_BOT_TOKEN")
 
     default_ai_provider: str = Field(default="openai", alias="DEFAULT_AI_PROVIDER")
+    default_timezone: str = Field(default="UTC", alias="DEFAULT_TIMEZONE")
     openai_api_key: str = Field(default="", alias="OPENAI_API_KEY")
+    openai_base_url: str = Field(default="https://api.groq.com/openai/v1", alias="OPENAI_BASE_URL")
     openai_model: str = Field(default="gpt-4o-mini", alias="OPENAI_MODEL")
     default_stt_provider: str = Field(default="groq", alias="DEFAULT_STT_PROVIDER")
     stt_model: str = Field(default="whisper-large-v3-turbo", alias="STT_MODEL")

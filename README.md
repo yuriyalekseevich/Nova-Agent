@@ -2,6 +2,8 @@
 
 Nova Agent is a scalable personal AI agent foundation with Telegram as the first channel.
 
+For detailed information about the project strategy, data flow, and roadmap, please see docs/ARCHITECTURE.md.
+
 ## Architecture
 
 The project follows clean boundaries so you can evolve from a bot to a full agent platform:
