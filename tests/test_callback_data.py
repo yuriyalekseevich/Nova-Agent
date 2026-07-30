@@ -68,8 +68,8 @@ def test_parsing_rejects_a_prefix_without_a_token() -> None:
 def test_pattern_matches_our_actions_and_nothing_else() -> None:
     pattern = re.compile(build_callback_pattern())
 
-    assert pattern.match(build_callback_data(CallbackAction.CALENDAR_APPROVE, TOKEN))
-    assert pattern.match(build_callback_data(CallbackAction.CALENDAR_DECLINE, TOKEN))
+    for action in CallbackAction:
+        assert pattern.match(build_callback_data(action, TOKEN))
     assert pattern.match(f"expense_approve_{TOKEN}") is None
 
 

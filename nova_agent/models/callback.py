@@ -23,6 +23,9 @@ class CallbackAction(StrEnum):
 
     CALENDAR_APPROVE = "calendar_approve"
     CALENDAR_DECLINE = "calendar_decline"
+    # Values must not be prefixes of each other (see parse_callback_data).
+    CALENDAR_APPROVE_OVERLAP = "calendar_overlap"
+    CALENDAR_BOOK_NEXT_SLOT = "calendar_next_slot"
 
 
 class IncomingCallback(BaseModel):

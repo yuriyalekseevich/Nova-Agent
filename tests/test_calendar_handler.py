@@ -6,6 +6,9 @@ import pytest
 
 from nova_agent.config.constants import (
     CALENDAR_APPROVE_BUTTON_LABEL,
+    CALENDAR_BOOK_ANYWAY_BUTTON_LABEL,
+    CALENDAR_BOOK_NEXT_SLOT_BUTTON_LABEL,
+    CALENDAR_CONFLICT_DECLINE_BUTTON_LABEL,
     CALENDAR_DECLINE_BUTTON_LABEL,
     CALENDAR_HANDLER_NAME,
     CALENDAR_REQUEST_UNCLEAR_MESSAGE,
@@ -53,10 +56,19 @@ class _StubParser:
 class _StubCalendarService:
     """Calendar double that records writes, so an un-approved write is visible."""
 
-    def __init__(self, is_free: bool = True, error: Exception | None = None) -> None:
+    def __init__(
+        self,
+        is_free: bool = True,
+        error: Exception | None = None,
+        next_slot: datetime | None = None,
+        next_slot_error: Exception | None = None,
+    ) -> None:
         self._is_free = is_free
         self._error = error
+        self._next_slot = next_slot if next_slot is not None else START + timedelta(hours=1)
+        self._next_slot_error = next_slot_error
         self.availability_calls: list[tuple[datetime, datetime]] = []
+        self.next_slot_calls: list[tuple[datetime, int]] = []
         self.created_events: list[dict[str, Any]] = []
 
     async def check_availability(self, start_time: datetime, end_time: datetime) -> bool:
@@ -64,6 +76,16 @@ class _StubCalendarService:
         if self._error is not None:
             raise self._error
         return self._is_free
+
+    async def find_next_available_slot(
+        self,
+        start_time: datetime,
+        duration_minutes: int,
+    ) -> datetime:
+        self.next_slot_calls.append((start_time, duration_minutes))
+        if self._next_slot_error is not None:
+            raise self._next_slot_error
+        return self._next_slot
 
     async def create_event(
         self,
@@ -112,8 +134,15 @@ def _build_handler(
     parse_error: Exception | None = None,
     is_free: bool = True,
     service_error: Exception | None = None,
+    next_slot: datetime | None = None,
+    next_slot_error: Exception | None = None,
 ) -> tuple[CalendarHandler, _StubCalendarService, PendingEventStore]:
-    calendar_service = _StubCalendarService(is_free=is_free, error=service_error)
+    calendar_service = _StubCalendarService(
+        is_free=is_free,
+        error=service_error,
+        next_slot=next_slot,
+        next_slot_error=next_slot_error,
+    )
     store = PendingEventStore()
     handler = CalendarHandler(
         parser=_StubParser(request or _create_request(), parse_error),
@@ -186,13 +215,48 @@ async def test_the_draft_shows_the_user_what_will_be_booked() -> None:
 
 
 @pytest.mark.asyncio
-async def test_a_clashing_slot_is_flagged_but_still_offered() -> None:
-    handler, _, store = _build_handler(is_free=False)
+async def test_a_clashing_slot_offers_overlap_next_free_and_decline() -> None:
+    next_slot = START + timedelta(hours=1)
+    handler, calendar_service, store = _build_handler(is_free=False, next_slot=next_slot)
 
     response = await _handle(handler)
 
-    assert "already has something" in response.text
-    assert len(response.buttons) == 2
+    assert "busy" in response.text
+    assert "Nearest free slot" in response.text
+    assert [button.label for button in response.buttons] == [
+        CALENDAR_BOOK_ANYWAY_BUTTON_LABEL,
+        CALENDAR_BOOK_NEXT_SLOT_BUTTON_LABEL.format(time="Fri 31 Jul 2026, 16:00"),
+        CALENDAR_CONFLICT_DECLINE_BUTTON_LABEL,
+    ]
+    overlap, book_next, decline = (
+        parse_callback_data(user_id=USER_ID, chat_id=CHAT_ID, data=button.callback_data)
+        for button in response.buttons
+    )
+    assert overlap.action is CallbackAction.CALENDAR_APPROVE_OVERLAP
+    assert book_next.action is CallbackAction.CALENDAR_BOOK_NEXT_SLOT
+    assert decline.action is CallbackAction.CALENDAR_DECLINE
+    assert overlap.token == book_next.token == decline.token
+    assert calendar_service.next_slot_calls == [(START, 60)]
+    assert store.pending_count == 1
+    claimed = store.claim(token=overlap.token, user_id=USER_ID, chat_id=CHAT_ID)
+    assert claimed is not None
+    assert claimed.alternative_start == next_slot
+
+
+@pytest.mark.asyncio
+async def test_a_clashing_slot_without_a_free_alternative_still_offers_overlap() -> None:
+    handler, _, store = _build_handler(
+        is_free=False,
+        next_slot_error=CalendarUnavailableError("no slot"),
+    )
+
+    response = await _handle(handler)
+
+    assert "could not find a nearby free slot" in response.text
+    assert [button.label for button in response.buttons] == [
+        CALENDAR_BOOK_ANYWAY_BUTTON_LABEL,
+        CALENDAR_CONFLICT_DECLINE_BUTTON_LABEL,
+    ]
     assert store.pending_count == 1
 
 

@@ -90,6 +90,8 @@ def create_and_run_app() -> None:
     callback_registry = CallbackHandlerRegistry(
         handlers={
             CallbackAction.CALENDAR_APPROVE: calendar_callback_handler,
+            CallbackAction.CALENDAR_APPROVE_OVERLAP: calendar_callback_handler,
+            CallbackAction.CALENDAR_BOOK_NEXT_SLOT: calendar_callback_handler,
             CallbackAction.CALENDAR_DECLINE: calendar_callback_handler,
         }
     )

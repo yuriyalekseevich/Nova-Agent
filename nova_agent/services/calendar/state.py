@@ -50,7 +50,13 @@ class PendingEventStore:
     def pending_count(self) -> int:
         return len(self._entries)
 
-    def reserve(self, draft: EventDraft, user_id: int, chat_id: int) -> PendingEvent:
+    def reserve(
+        self,
+        draft: EventDraft,
+        user_id: int,
+        chat_id: int,
+        alternative_start: datetime | None = None,
+    ) -> PendingEvent:
         """Store a draft under a fresh token and return the stored record."""
         now = self._clock()
         self._purge_expired(now)
@@ -62,6 +68,7 @@ class PendingEventStore:
             chat_id=chat_id,
             draft=draft,
             expires_at=now + self._ttl,
+            alternative_start=alternative_start,
         )
         self._entries[pending.token] = pending
         logger.info(

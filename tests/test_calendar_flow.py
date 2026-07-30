@@ -67,9 +67,12 @@ class _FakeRequest:
 
 
 class _FakeFreeBusy:
+    def __init__(self, busy: list[dict[str, str]] | None = None) -> None:
+        self._busy = busy or []
+
     def query(self, *, body: dict[str, Any]) -> _FakeRequest:
         _ = body
-        return _FakeRequest({"calendars": {CALENDAR_ID: {"busy": []}}})
+        return _FakeRequest({"calendars": {CALENDAR_ID: {"busy": self._busy}}})
 
 
 class _FakeEvents:
@@ -83,11 +86,12 @@ class _FakeEvents:
 
 
 class _FakeCalendarApiClient:
-    def __init__(self, events: _FakeEvents) -> None:
+    def __init__(self, events: _FakeEvents, freebusy: _FakeFreeBusy | None = None) -> None:
         self._events = events
+        self._freebusy = freebusy or _FakeFreeBusy()
 
     def freebusy(self) -> _FakeFreeBusy:
-        return _FakeFreeBusy()
+        return self._freebusy
 
     def events(self) -> _FakeEvents:
         return self._events
@@ -99,9 +103,11 @@ class _StubChatHandler:
         return AgentResponse(text="chat", provider="stub-chat")
 
 
-def _build_stack() -> tuple[MessageRouterService, CallbackRouterService, _FakeEvents]:
+def _build_stack(
+    busy: list[dict[str, str]] | None = None,
+) -> tuple[MessageRouterService, CallbackRouterService, _FakeEvents]:
     events = _FakeEvents()
-    client = _FakeCalendarApiClient(events)
+    client = _FakeCalendarApiClient(events, freebusy=_FakeFreeBusy(busy))
     calendar_service = GoogleCalendarService(
         credentials_path="ignored.json",
         calendar_id=CALENDAR_ID,
@@ -135,6 +141,8 @@ def _build_stack() -> tuple[MessageRouterService, CallbackRouterService, _FakeEv
         handler_registry=CallbackHandlerRegistry(
             handlers={
                 CallbackAction.CALENDAR_APPROVE: callback_handler,
+                CallbackAction.CALENDAR_APPROVE_OVERLAP: callback_handler,
+                CallbackAction.CALENDAR_BOOK_NEXT_SLOT: callback_handler,
                 CallbackAction.CALENDAR_DECLINE: callback_handler,
             }
         ),
@@ -178,6 +186,41 @@ async def test_booking_request_is_drafted_then_written_only_after_approval() -> 
             "summary": "Meeting with John",
             "start": {"dateTime": "2026-07-31T15:00:00+03:00", "timeZone": "Europe/Kyiv"},
             "end": {"dateTime": "2026-07-31T16:00:00+03:00", "timeZone": "Europe/Kyiv"},
+        }
+    ]
+
+
+@pytest.mark.asyncio
+async def test_a_busy_slot_can_be_moved_to_the_next_free_window() -> None:
+    message_router, callback_router, events = _build_stack(
+        busy=[
+            {
+                "start": "2026-07-31T15:00:00+03:00",
+                "end": "2026-07-31T16:00:00+03:00",
+            }
+        ]
+    )
+
+    draft_response = await message_router.handle(
+        IncomingMessage(user_id=USER_ID, chat_id=CHAT_ID, text=BOOKING_REQUEST)
+    )
+
+    assert "busy" in draft_response.text
+    assert len(draft_response.buttons) == 3
+    assert events.inserted == []
+
+    booked = await callback_router.handle(
+        user_id=USER_ID,
+        chat_id=CHAT_ID,
+        callback_data=_callback_data_for(draft_response, CallbackAction.CALENDAR_BOOK_NEXT_SLOT),
+    )
+
+    assert booked.text == CALENDAR_EVENT_CREATED_MESSAGE
+    assert events.inserted == [
+        {
+            "summary": "Meeting with John",
+            "start": {"dateTime": "2026-07-31T16:00:00+03:00", "timeZone": "Europe/Kyiv"},
+            "end": {"dateTime": "2026-07-31T17:00:00+03:00", "timeZone": "Europe/Kyiv"},
         }
     ]
 

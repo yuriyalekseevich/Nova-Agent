@@ -84,7 +84,8 @@ class PendingEvent(BaseModel):
     """An event draft awaiting the user's approval, addressed by an opaque token.
 
     ``user_id`` and ``chat_id`` are part of the record so a button press can only
-    be honoured for the conversation that produced it.
+    be honoured for the conversation that produced it. ``alternative_start`` holds
+    the next free slot offered when the requested window was busy.
     """
 
     model_config = ConfigDict(frozen=True)
@@ -94,12 +95,13 @@ class PendingEvent(BaseModel):
     chat_id: int
     draft: EventDraft
     expires_at: datetime
+    alternative_start: datetime | None = None
 
-    @field_validator("expires_at")
+    @field_validator("expires_at", "alternative_start")
     @classmethod
-    def _reject_naive_expiry(cls, value: datetime) -> datetime:
-        if value.utcoffset() is None:
-            raise ValueError("expires_at must be timezone-aware")
+    def _reject_naive_datetime(cls, value: datetime | None) -> datetime | None:
+        if value is not None and value.utcoffset() is None:
+            raise ValueError("pending event datetimes must be timezone-aware")
         return value
 
     def is_expired(self, now: datetime) -> bool:

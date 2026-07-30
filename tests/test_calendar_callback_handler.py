@@ -1,4 +1,4 @@
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import Any
 from zoneinfo import ZoneInfo
 
@@ -35,6 +35,14 @@ class _StubCalendarService:
     async def check_availability(self, start_time: datetime, end_time: datetime) -> bool:
         _ = (start_time, end_time)
         return True
+
+    async def find_next_available_slot(
+        self,
+        start_time: datetime,
+        duration_minutes: int,
+    ) -> datetime:
+        _ = duration_minutes
+        return start_time
 
     async def create_event(
         self,
@@ -75,10 +83,16 @@ def _build_draft() -> EventDraft:
 
 def _build_handler(
     service_error: Exception | None = None,
+    alternative_start: datetime | None = None,
 ) -> tuple[CalendarCallbackHandler, _StubCalendarService, PendingEventStore, str]:
     calendar_service = _StubCalendarService(error=service_error)
     store = PendingEventStore()
-    pending = store.reserve(draft=_build_draft(), user_id=USER_ID, chat_id=CHAT_ID)
+    pending = store.reserve(
+        draft=_build_draft(),
+        user_id=USER_ID,
+        chat_id=CHAT_ID,
+        alternative_start=alternative_start,
+    )
     handler = CalendarCallbackHandler(calendar_service=calendar_service, pending_events=store)
     return handler, calendar_service, store, pending.token
 
@@ -219,3 +233,60 @@ async def test_a_rejected_payload_is_reported_rather_than_raised() -> None:
     )
 
     assert response.text == CALENDAR_EVENT_CREATE_FAILED_MESSAGE
+
+
+@pytest.mark.asyncio
+async def test_approving_an_overlap_books_the_original_busy_slot() -> None:
+    handler, calendar_service, _, token = _build_handler(
+        alternative_start=START + timedelta(hours=1)
+    )
+
+    response = await handler.handle(
+        callback=_callback(CallbackAction.CALENDAR_APPROVE_OVERLAP, token),
+        context=_build_context(),
+    )
+
+    assert response.text == CALENDAR_EVENT_CREATED_MESSAGE
+    assert calendar_service.created_events == [
+        {
+            "summary": "Meeting with John",
+            "start_time": START,
+            "end_time": END,
+            "description": "Quarterly planning",
+        }
+    ]
+
+
+@pytest.mark.asyncio
+async def test_booking_the_next_slot_moves_the_draft_window() -> None:
+    next_start = START + timedelta(hours=1)
+    handler, calendar_service, _, token = _build_handler(alternative_start=next_start)
+
+    response = await handler.handle(
+        callback=_callback(CallbackAction.CALENDAR_BOOK_NEXT_SLOT, token),
+        context=_build_context(),
+    )
+
+    assert response.text == CALENDAR_EVENT_CREATED_MESSAGE
+    assert calendar_service.created_events == [
+        {
+            "summary": "Meeting with John",
+            "start_time": next_start,
+            "end_time": next_start + timedelta(hours=1),
+            "description": "Quarterly planning",
+        }
+    ]
+
+
+@pytest.mark.asyncio
+async def test_booking_the_next_slot_without_an_alternative_fails_cleanly() -> None:
+    handler, calendar_service, store, token = _build_handler(alternative_start=None)
+
+    response = await handler.handle(
+        callback=_callback(CallbackAction.CALENDAR_BOOK_NEXT_SLOT, token),
+        context=_build_context(),
+    )
+
+    assert response.text == CALENDAR_EVENT_CREATE_FAILED_MESSAGE
+    assert calendar_service.created_events == []
+    assert store.pending_count == 0

@@ -280,6 +280,77 @@ async def test_a_slow_call_times_out_instead_of_blocking_the_bot() -> None:
 
 
 @pytest.mark.asyncio
+async def test_find_next_available_slot_skips_the_busy_window() -> None:
+    freebusy = _FakeFreeBusy(
+        {
+            "calendars": {
+                CALENDAR_ID: {
+                    "busy": [
+                        {"start": START.isoformat(), "end": END.isoformat()},
+                    ]
+                }
+            }
+        }
+    )
+    service, _, _ = _build_service(freebusy=freebusy)
+
+    next_slot = await service.find_next_available_slot(START, duration_minutes=60)
+
+    assert next_slot == datetime(2026, 7, 31, 16, 0, tzinfo=KYIV)
+
+
+@pytest.mark.asyncio
+async def test_find_next_available_slot_steps_in_thirty_minutes_for_short_meetings() -> None:
+    busy_until = datetime(2026, 7, 31, 15, 30, tzinfo=KYIV)
+    freebusy = _FakeFreeBusy(
+        {
+            "calendars": {
+                CALENDAR_ID: {
+                    "busy": [
+                        {"start": START.isoformat(), "end": busy_until.isoformat()},
+                    ]
+                }
+            }
+        }
+    )
+    service, _, _ = _build_service(freebusy=freebusy)
+
+    next_slot = await service.find_next_available_slot(START, duration_minutes=30)
+
+    assert next_slot == busy_until
+
+
+@pytest.mark.asyncio
+async def test_find_next_available_slot_raises_when_the_horizon_is_full() -> None:
+    horizon_end = datetime(2026, 8, 2, 16, 0, tzinfo=KYIV)
+    freebusy = _FakeFreeBusy(
+        {
+            "calendars": {
+                CALENDAR_ID: {
+                    "busy": [
+                        {"start": START.isoformat(), "end": horizon_end.isoformat()},
+                    ]
+                }
+            }
+        }
+    )
+    service, _, _ = _build_service(freebusy=freebusy)
+
+    with pytest.raises(CalendarUnavailableError):
+        await service.find_next_available_slot(START, duration_minutes=60)
+
+
+@pytest.mark.asyncio
+async def test_find_next_available_slot_rejects_a_non_positive_duration() -> None:
+    service, freebusy, _ = _build_service()
+
+    with pytest.raises(ValueError):
+        await service.find_next_available_slot(START, duration_minutes=0)
+
+    assert freebusy.last_body is None
+
+
+@pytest.mark.asyncio
 async def test_the_api_client_is_built_once_and_reused() -> None:
     client = _FakeCalendarApiClient(
         _FakeFreeBusy({"calendars": {CALENDAR_ID: {"busy": []}}}),

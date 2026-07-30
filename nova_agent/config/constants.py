@@ -11,6 +11,14 @@ EVENT_DESCRIPTION_MAX_LENGTH = 1000
 
 CALENDAR_APPROVE_BUTTON_LABEL = "🟢 Approve"
 CALENDAR_DECLINE_BUTTON_LABEL = "🔴 Decline"
+CALENDAR_BOOK_ANYWAY_BUTTON_LABEL = "🟢 Book Anyway (Overlap)"
+CALENDAR_BOOK_NEXT_SLOT_BUTTON_LABEL = "🕒 Book Next Free Slot ({time})"
+CALENDAR_CONFLICT_DECLINE_BUTTON_LABEL = "❌ Decline"
+
+# How far ahead find_next_available_slot may search, and the step between candidates.
+CALENDAR_NEXT_SLOT_SEARCH_DAYS = 2
+CALENDAR_SLOT_STEP_SHORT_MINUTES = 30
+CALENDAR_SLOT_STEP_LONG_MINUTES = 60
 
 CALENDAR_EVENT_CREATED_MESSAGE = "✅ Event successfully added to your calendar!"
 CALENDAR_EVENT_CANCELLED_MESSAGE = "❌ Event creation cancelled."

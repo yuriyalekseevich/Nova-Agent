@@ -1,7 +1,7 @@
 import asyncio
 import logging
-from collections.abc import Callable
-from datetime import datetime
+from collections.abc import Callable, Sequence
+from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any, Protocol, cast, runtime_checkable
 from zoneinfo import ZoneInfo
@@ -11,7 +11,13 @@ from google.oauth2 import service_account
 from googleapiclient.discovery import build  # type: ignore[import-untyped]
 from googleapiclient.errors import HttpError  # type: ignore[import-untyped]
 
-from nova_agent.config.constants import DEFAULT_TIMEOUT_SECONDS, EVENT_SUMMARY_MAX_LENGTH
+from nova_agent.config.constants import (
+    CALENDAR_NEXT_SLOT_SEARCH_DAYS,
+    CALENDAR_SLOT_STEP_LONG_MINUTES,
+    CALENDAR_SLOT_STEP_SHORT_MINUTES,
+    DEFAULT_TIMEOUT_SECONDS,
+    EVENT_SUMMARY_MAX_LENGTH,
+)
 from nova_agent.core.exceptions import CalendarUnavailableError, ConfigurationError
 
 logger = logging.getLogger(__name__)
@@ -35,6 +41,14 @@ class CalendarService(Protocol):
         description: str | None = None,
     ) -> dict[str, Any]:
         """Create the event and return the created resource."""
+        ...
+
+    async def find_next_available_slot(
+        self,
+        start_time: datetime,
+        duration_minutes: int,
+    ) -> datetime:
+        """Return the start of the nearest free window after ``start_time``."""
         ...
 
 
@@ -167,6 +181,65 @@ class GoogleCalendarService(CalendarService):
         )
         return event
 
+    async def find_next_available_slot(
+        self,
+        start_time: datetime,
+        duration_minutes: int,
+    ) -> datetime:
+        """Walk forward in 30/60-minute steps until a free window of the given length fits.
+
+        One free/busy query covers the whole search horizon so a busy afternoon does
+        not turn into dozens of round trips. Raises ``CalendarUnavailableError`` when
+        nothing free is found inside ``CALENDAR_NEXT_SLOT_SEARCH_DAYS``.
+        """
+        if duration_minutes <= 0:
+            raise ValueError("duration_minutes must be positive")
+        if start_time.utcoffset() is None:
+            raise ValueError("start_time must be timezone-aware")
+
+        step_minutes = (
+            CALENDAR_SLOT_STEP_LONG_MINUTES
+            if duration_minutes >= CALENDAR_SLOT_STEP_LONG_MINUTES
+            else CALENDAR_SLOT_STEP_SHORT_MINUTES
+        )
+        duration = timedelta(minutes=duration_minutes)
+        step = timedelta(minutes=step_minutes)
+        search_end = start_time + timedelta(days=CALENDAR_NEXT_SLOT_SEARCH_DAYS)
+        query_end = search_end + duration
+
+        logger.info(
+            "google_calendar_next_slot_search_started start=%s duration_minutes=%s step_minutes=%s",
+            start_time.isoformat(timespec="seconds"),
+            duration_minutes,
+            step_minutes,
+        )
+
+        body = {
+            "timeMin": start_time.isoformat(),
+            "timeMax": query_end.isoformat(),
+            "items": [{"id": self._calendar_id}],
+        }
+        client = await self._get_client()
+        response = await self._execute(lambda: client.freebusy().query(body=body).execute())
+        busy_periods = _parse_busy_intervals(self._extract_busy_periods(response))
+
+        candidate = start_time + step
+        while candidate + duration <= query_end:
+            candidate_end = candidate + duration
+            if candidate <= search_end and not _overlaps_any_busy(
+                candidate, candidate_end, busy_periods
+            ):
+                logger.info(
+                    "google_calendar_next_slot_search_finished start=%s",
+                    candidate.isoformat(timespec="seconds"),
+                )
+                return candidate
+            candidate += step
+
+        raise CalendarUnavailableError(
+            f"No free {duration_minutes}-minute slot within {CALENDAR_NEXT_SLOT_SEARCH_DAYS} day(s)"
+        )
+
     async def _get_client(self) -> CalendarApiClient:
         """Build the API client once, on first use.
 
@@ -261,6 +334,36 @@ def _validate_window(start_time: datetime, end_time: datetime) -> None:
         raise ValueError("start_time and end_time must be timezone-aware")
     if end_time <= start_time:
         raise ValueError("end_time must be after start_time")
+
+
+def _parse_busy_intervals(
+    busy_periods: Sequence[dict[str, Any]],
+) -> list[tuple[datetime, datetime]]:
+    """Turn Google's free/busy blocks into comparable aware datetime pairs."""
+    intervals: list[tuple[datetime, datetime]] = []
+    for period in busy_periods:
+        raw_start = period.get("start")
+        raw_end = period.get("end")
+        if not isinstance(raw_start, str) or not isinstance(raw_end, str):
+            continue
+        start = datetime.fromisoformat(raw_start)
+        end = datetime.fromisoformat(raw_end)
+        if start.utcoffset() is None or end.utcoffset() is None:
+            continue
+        if end > start:
+            intervals.append((start, end))
+    return intervals
+
+
+def _overlaps_any_busy(
+    start: datetime,
+    end: datetime,
+    busy_periods: Sequence[tuple[datetime, datetime]],
+) -> bool:
+    for busy_start, busy_end in busy_periods:
+        if start < busy_end and end > busy_start:
+            return True
+    return False
 
 
 def _build_event_time(value: datetime) -> dict[str, str]:

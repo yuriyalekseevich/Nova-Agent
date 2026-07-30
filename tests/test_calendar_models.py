@@ -114,6 +114,18 @@ def test_pending_event_rejects_naive_expiry() -> None:
         )
 
 
+def test_pending_event_rejects_a_naive_alternative_start() -> None:
+    with pytest.raises(ValidationError):
+        PendingEvent(
+            token=TOKEN,
+            user_id=1,
+            chat_id=2,
+            draft=_build_draft(),
+            expires_at=datetime.now(timezone.utc),
+            alternative_start=datetime(2026, 7, 31, 16, 0),
+        )
+
+
 def test_pending_event_expiry_is_inclusive_of_the_deadline() -> None:
     expires_at = datetime(2026, 7, 31, 15, 0, tzinfo=timezone.utc)
     pending = PendingEvent(
