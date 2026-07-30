@@ -7,6 +7,7 @@ from nova_agent.ai.prompts import SYSTEM_PROMPT, build_context_prompt
 from nova_agent.ai.providers.base import AIProvider
 from nova_agent.config.constants import HELLO_FALLBACK_RESPONSE
 from nova_agent.config.settings import Settings
+from nova_agent.core.exceptions import AIProviderError
 from nova_agent.models.context import RequestContext
 from nova_agent.models.message import IncomingMessage
 
@@ -51,6 +52,35 @@ class OpenAIProvider(AIProvider):
         except Exception as exc:  # pragma: no cover - provider/network errors
             logger.exception("openai_provider_request_failed_fallback error=%s", str(exc))
             return HELLO_FALLBACK_RESPONSE
+
+    async def complete_json(self, system_prompt: str, user_prompt: str) -> str:
+        """Ask the model for a JSON document.
+
+        Errors are raised rather than swallowed: extraction callers need to know
+        the difference between "the model said no" and "the call never happened".
+        """
+        try:
+            logger.info("openai_provider_json_request_started model=%s", self._settings.openai_model)
+            completion = await self._client.chat.completions.create(
+                model=self._settings.openai_model,
+                temperature=0.0,
+                response_format={"type": "json_object"},
+                messages=[
+                    {"role": "system", "content": system_prompt},
+                    {"role": "user", "content": user_prompt},
+                ],
+            )
+        except Exception as exc:
+            logger.warning("openai_provider_json_request_failed error=%s", str(exc))
+            raise AIProviderError("OpenAI JSON completion failed") from exc
+
+        content = completion.choices[0].message.content
+        if not content or not content.strip():
+            logger.warning("openai_provider_json_empty_content")
+            raise AIProviderError("OpenAI returned an empty JSON completion")
+
+        logger.info("openai_provider_json_request_finished response_chars=%s", len(content))
+        return content.strip()
 
     def _build_messages(
         self,

@@ -10,8 +10,8 @@ This project strictly adheres to **Clean Architecture** and **SOLID** principles
 *   **Fail-Safe:** Built-in fallback mechanisms (e.g., returning default greetings on failure) ensure continuous availability.
 
 ## 3. Layer Definitions
-*   **Telegram Layer (`nova_agent/telegram/`):** Pure transport. Reads incoming messages, extracts payloads, passes them to services, and sends responses back. **No business logic allowed here.**
-*   **Services Layer (`nova_agent/services/`):** The "Brain" of the operation. Handles intent detection, routing, context building, and orchestrating interactions between the AI and external APIs. Dispatch is table-driven: `IntentHandlerRegistry` maps each `Intent` to an `IntentHandler` (`nova_agent/services/handlers/`), and every handler receives the same `RequestContext`, built once per request.
+*   **Telegram Layer (`nova_agent/telegram/`):** Pure transport. Reads incoming messages and button presses, extracts payloads, passes them to services, and sends responses back. **No business logic allowed here.** Handlers describe actions as `ResponseButton`s on `AgentResponse`; only `nova_agent/telegram/keyboards.py` turns those into inline keyboards, so the services layer never imports a Telegram type.
+*   **Services Layer (`nova_agent/services/`):** The "Brain" of the operation. Handles intent detection, routing, context building, and orchestrating interactions between the AI and external APIs. Dispatch is table-driven: `IntentHandlerRegistry` maps each `Intent` to an `IntentHandler` (`nova_agent/services/handlers/`), and every handler receives the same `RequestContext`, built once per request. Button presses are dispatched the same way through `CallbackHandlerRegistry` and `CallbackRouterService`, minus intent detection - the action was fixed when the button was offered. Domains that outgrow a single handler get their own package (`nova_agent/services/calendar/`: API client, state, parser, handlers).
 *   **AI Layer (`nova_agent/ai/`):** Provider abstractions (OpenAI, Groq, Ollama) and prompt management. Handles tool calling/function execution.
 *   **Models Layer (`nova_agent/models/`):** Domain schemas (Pydantic/Dataclasses) ensuring strict data validation across all layers.
 *   **Core Layer (`nova_agent/core/`):** Application lifecycle, dependency injection (if any), logging setups, and custom exceptions.
@@ -32,6 +32,19 @@ Introducing function calling for specific tasks (e.g., Calendar).
 5. `AI Provider` generates a natural language response based on the execution result.
 6. `Telegram Reply`
 
+### Phase 2b: Human-in-the-Loop Confirmation (Current, Calendar)
+Side effects that cost the user something are confirmed before they happen.
+1. `Message` -> `Intent Detection` -> `CalendarHandler`
+2. The AI provider extracts a typed `EventDraft` as JSON (`StructuredAIProvider.complete_json`), with relative dates resolved against the `RequestContext` clock.
+3. `GoogleCalendarService.check_availability` reports on the slot; the draft is stored in `PendingEventStore` under a one-shot `secrets` token.
+4. `Telegram Reply` carries the draft plus Approve/Decline buttons.
+5. The press arrives as a callback query -> `CallbackRouterService` -> `CalendarCallbackHandler`, which claims the token and either calls `create_event` or discards the draft.
+
+The write only exists on the approved path, and the token is consumed either way,
+so a stale keyboard or a double tap cannot book twice. A pending draft is bound to
+the user and chat that created it, which matters in group chats where the buttons
+are visible to everyone.
+
 ### Phase 3: Autonomous RAG & Memory (Future)
 Introducing Vector Databases and long-term memory.
 `ContextService` will retrieve user preferences and past interactions from a DB before hitting the `AI Provider`, giving the bot "memory" of previous days.
@@ -40,7 +53,8 @@ Introducing Vector Databases and long-term memory.
 The current structure includes placeholders for future domains:
 - [x] **Core AI Routing:** OpenAI/Groq integration.
 - [x] **Intent Dispatch Registry:** `IntentHandler` protocol + registry, replacing branch-based routing.
-- [ ] **CalendarHandler:** Add/remove events (via Tool Calling + Google Calendar API/Local DB).
+- [x] **CalendarHandler:** Free/busy checks and event creation via the Google Calendar API, gated behind inline-keyboard approval.
+- [ ] **CalendarHandler (remaining):** Listing and cancelling existing events, and rescheduling a confirmed event.
 - [ ] **MemoryService:** Storing user context, preferences, and long-term facts.
 - [ ] **TaskHandler:** To-do list management.
 - [ ] **ExpenseHandler:** Parsing text/voice to log financial transactions.

@@ -35,6 +35,8 @@ Message -> Intent Detection -> Decision -> Tool Execution -> Response
 - nova_agent/ai/
 - nova_agent/services/
 - nova_agent/services/handlers/
+- nova_agent/services/callbacks/
+- nova_agent/services/calendar/
 - nova_agent/models/
 - tests/
 
@@ -43,6 +45,7 @@ Message -> Intent Detection -> Decision -> Tool Execution -> Response
 - Python 3.12+
 - Telegram bot token
 - OpenAI API key
+- Google service account JSON key (for the calendar feature)
 
 ## Setup
 
@@ -69,6 +72,8 @@ Set values in .env:
 
 - TELEGRAM_BOT_TOKEN=...
 - OPENAI_API_KEY=...
+- GOOGLE_CREDENTIALS_PATH=credentials/google_service_account.json
+- GOOGLE_CALENDAR_ID=primary
 
 4. Run from the repository root:
 
@@ -130,4 +135,41 @@ capability never requires editing the router:
 Unregistered intents fall back to the chat handler, so shipping step 1 without
 step 4 degrades gracefully instead of failing.
 
-Stub handlers already exist for Calendar, Expense and Task intents.
+Stub handlers already exist for Expense and Task intents. Calendar is implemented
+(see below).
+
+## Google Calendar
+
+Booking runs through a human-in-the-loop confirmation, so the bot never writes to
+your calendar on its own:
+
+1. "Schedule a meeting with John tomorrow at 3 PM" is classified as
+   `Intent.CREATE_EVENT` and parsed into a typed draft by the AI provider, with
+   relative dates resolved against the `RequestContext` clock.
+2. The slot is checked with the Google free/busy API and the draft is shown with
+   Approve/Decline buttons, addressed by an unguessable one-shot token.
+3. Approve creates the event; Decline discards the draft. Either way the token is
+   consumed, so a second press cannot double-book.
+
+Drafts live in memory only (`PendingEventStore`), expire after
+`CALENDAR_CONFIRMATION_TTL_SECONDS`, and can only be confirmed by the user and
+chat that created them.
+
+### Setup
+
+1. Create a Google Cloud service account, enable the Calendar API, and download
+   its JSON key to the path in `GOOGLE_CREDENTIALS_PATH`.
+2. A service account has no calendar of its own: share your calendar with the
+   service account's e-mail address (Make changes to events), then set
+   `GOOGLE_CALENDAR_ID` to that calendar's ID (`primary` works once shared).
+
+If the credentials are missing the bot still starts and logs a warning; calendar
+requests answer with a clear message while chat, expenses and tasks keep working.
+
+### Adding another confirmation flow
+
+Button presses use the same open-for-extension shape as intents: add a
+`CallbackAction` member (nova_agent/models/callback.py), implement the
+`CallbackHandler` protocol (nova_agent/services/callbacks/base.py), and register
+it in `create_and_run_app`. The Telegram subscription pattern is derived from the
+enum, so no transport code changes.

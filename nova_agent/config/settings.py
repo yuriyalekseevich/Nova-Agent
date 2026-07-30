@@ -23,6 +23,17 @@ class Settings(BaseSettings):
     stt_model: str = Field(default="whisper-large-v3-turbo", alias="STT_MODEL")
     stt_timeout_seconds: float = Field(default=25.0, alias="STT_TIMEOUT_SECONDS")
 
+    google_credentials_path: str = Field(
+        default="credentials/google_service_account.json",
+        alias="GOOGLE_CREDENTIALS_PATH",
+    )
+    google_calendar_id: str = Field(default="primary", alias="GOOGLE_CALENDAR_ID")
+    calendar_timeout_seconds: float = Field(default=20.0, alias="CALENDAR_TIMEOUT_SECONDS")
+    calendar_confirmation_ttl_seconds: float = Field(
+        default=900.0,
+        alias="CALENDAR_CONFIRMATION_TTL_SECONDS",
+    )
+
 
 @lru_cache(maxsize=1)
 def get_settings() -> Settings:

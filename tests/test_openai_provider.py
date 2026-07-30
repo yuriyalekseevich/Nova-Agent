@@ -5,9 +5,11 @@ from zoneinfo import ZoneInfo
 
 import pytest
 
+from nova_agent.ai.providers.base import StructuredAIProvider
 from nova_agent.ai.providers.openai_provider import OpenAIProvider
 from nova_agent.config.constants import HELLO_FALLBACK_RESPONSE
 from nova_agent.config.settings import Settings
+from nova_agent.core.exceptions import AIProviderError
 from nova_agent.models.context import RequestContext
 from nova_agent.models.message import IncomingMessage
 
@@ -94,3 +96,61 @@ async def test_generate_uses_fallback_when_openai_fails() -> None:
     result = await provider.generate(message=message, context=_build_context())
 
     assert result == HELLO_FALLBACK_RESPONSE
+
+
+class _JsonCreate:
+    def __init__(self, content: str | None = '{"action": "unsupported"}') -> None:
+        self.last_kwargs: dict[str, Any] = {}
+        self._content = content
+
+    async def create(self, **kwargs: Any) -> SimpleNamespace:
+        self.last_kwargs = kwargs
+        return SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(content=self._content))])
+
+
+@pytest.mark.asyncio
+async def test_complete_json_returns_the_document_verbatim() -> None:
+    provider = _build_provider()
+    provider._client = SimpleNamespace(chat=SimpleNamespace(completions=_JsonCreate('  {"a": 1}  ')))
+
+    result = await provider.complete_json(system_prompt="extract", user_prompt="book it")
+
+    assert result == '{"a": 1}'
+
+
+@pytest.mark.asyncio
+async def test_complete_json_asks_the_model_for_json_deterministically() -> None:
+    provider = _build_provider()
+    completions = _JsonCreate()
+    provider._client = SimpleNamespace(chat=SimpleNamespace(completions=completions))
+
+    await provider.complete_json(system_prompt="extract events", user_prompt="book it")
+
+    assert completions.last_kwargs["response_format"] == {"type": "json_object"}
+    assert completions.last_kwargs["temperature"] == 0.0
+    assert [msg["content"] for msg in completions.last_kwargs["messages"]] == [
+        "extract events",
+        "book it",
+    ]
+
+
+@pytest.mark.asyncio
+async def test_complete_json_raises_instead_of_returning_prose_on_failure() -> None:
+    provider = _build_provider()
+    provider._client = SimpleNamespace(chat=SimpleNamespace(completions=_FailCreate()))
+
+    with pytest.raises(AIProviderError):
+        await provider.complete_json(system_prompt="extract", user_prompt="book it")
+
+
+@pytest.mark.asyncio
+async def test_complete_json_raises_on_an_empty_completion() -> None:
+    provider = _build_provider()
+    provider._client = SimpleNamespace(chat=SimpleNamespace(completions=_JsonCreate("   ")))
+
+    with pytest.raises(AIProviderError):
+        await provider.complete_json(system_prompt="extract", user_prompt="book it")
+
+
+def test_the_provider_satisfies_the_structured_capability() -> None:
+    assert isinstance(_build_provider(), StructuredAIProvider)

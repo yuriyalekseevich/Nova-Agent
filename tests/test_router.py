@@ -9,7 +9,6 @@ from nova_agent.models.message import IncomingMessage
 from nova_agent.models.response import AgentResponse
 from nova_agent.services.context_service import ContextService
 from nova_agent.services.handlers.base import IntentHandler
-from nova_agent.services.handlers.calendar_handler import CalendarHandler
 from nova_agent.services.handlers.chat_handler import ChatHandler
 from nova_agent.services.handlers.greeting_handler import GreetingHandler
 from nova_agent.services.handlers.registry import IntentHandlerRegistry
@@ -53,7 +52,7 @@ def _build_router(
     handlers: dict[Intent, IntentHandler] = {
         Intent.CHAT: chat_handler,
         Intent.GREETING: GreetingHandler(),
-        Intent.CREATE_EVENT: CalendarHandler(),
+        Intent.CREATE_EVENT: RecordingHandler(),
     }
     handlers.update(extra_handlers or {})
 

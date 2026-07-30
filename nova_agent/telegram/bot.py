@@ -2,11 +2,12 @@ import logging
 from functools import partial
 
 from telegram import Update
-from telegram.ext import Application, CommandHandler, MessageHandler, filters
+from telegram.ext import Application, CallbackQueryHandler, CommandHandler, MessageHandler, filters
 from telegram.ext import ContextTypes
 
 from nova_agent.config.settings import Settings
-from nova_agent.telegram.handlers import on_text_message, on_voice_message
+from nova_agent.models.callback import build_callback_pattern
+from nova_agent.telegram.handlers import on_callback_query, on_text_message, on_voice_message
 from nova_agent.telegram.service import TelegramService
 
 logger = logging.getLogger(__name__)
@@ -39,6 +40,14 @@ def build_telegram_app(settings: Settings, telegram_service: TelegramService) ->
         MessageHandler(
             filters.VOICE,
             partial(on_voice_message, telegram_service=telegram_service),
+        )
+    )
+    # The pattern is derived from the registered callback actions, so a new
+    # confirmation flow starts receiving presses without touching this file.
+    app.add_handler(
+        CallbackQueryHandler(
+            partial(on_callback_query, telegram_service=telegram_service),
+            pattern=build_callback_pattern(),
         )
     )
     app.add_error_handler(on_error)

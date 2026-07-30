@@ -5,9 +5,15 @@ from nova_agent.ai.service import AIService
 from nova_agent.config.settings import get_settings
 from nova_agent.core.exceptions import ConfigurationError
 from nova_agent.core.logging import configure_logging
+from nova_agent.models.callback import CallbackAction
 from nova_agent.models.intent import Intent
+from nova_agent.services.calendar.handlers import CalendarCallbackHandler, CalendarHandler
+from nova_agent.services.calendar.parser import AICalendarRequestParser
+from nova_agent.services.calendar.service import GoogleCalendarService
+from nova_agent.services.calendar.state import PendingEventStore
+from nova_agent.services.callback_router import CallbackRouterService
+from nova_agent.services.callbacks.registry import CallbackHandlerRegistry
 from nova_agent.services.context_service import ContextService
-from nova_agent.services.handlers.calendar_handler import CalendarHandler
 from nova_agent.services.handlers.chat_handler import ChatHandler
 from nova_agent.services.handlers.expense_handler import ExpenseHandler
 from nova_agent.services.handlers.greeting_handler import GreetingHandler
@@ -42,12 +48,31 @@ def create_and_run_app() -> None:
     context_service = ContextService(timezone_name=settings.default_timezone)
     intent_detector = IntentDetector()
 
+    calendar_service = GoogleCalendarService(
+        credentials_path=settings.google_credentials_path,
+        calendar_id=settings.google_calendar_id,
+        timeout_seconds=settings.calendar_timeout_seconds,
+    )
+    if not calendar_service.credentials_path.is_file():
+        # Not fatal: chat, expenses and tasks keep working, and the calendar
+        # handler answers with a clear message instead of the bot refusing to boot.
+        logger.warning(
+            "google_calendar_credentials_missing path=%s",
+            calendar_service.credentials_path,
+        )
+    pending_events = PendingEventStore(ttl_seconds=settings.calendar_confirmation_ttl_seconds)
+    calendar_handler = CalendarHandler(
+        parser=AICalendarRequestParser(provider=provider),
+        calendar_service=calendar_service,
+        pending_events=pending_events,
+    )
+
     chat_handler = ChatHandler(ai_service=ai_service)
     handler_registry = IntentHandlerRegistry(
         handlers={
             Intent.CHAT: chat_handler,
             Intent.GREETING: GreetingHandler(),
-            Intent.CREATE_EVENT: CalendarHandler(),
+            Intent.CREATE_EVENT: calendar_handler,
             Intent.CREATE_EXPENSE: ExpenseHandler(),
             Intent.CREATE_TASK: TaskHandler(),
         },
@@ -58,12 +83,35 @@ def create_and_run_app() -> None:
         ",".join(intent.value for intent in handler_registry.registered_intents),
     )
 
+    calendar_callback_handler = CalendarCallbackHandler(
+        calendar_service=calendar_service,
+        pending_events=pending_events,
+    )
+    callback_registry = CallbackHandlerRegistry(
+        handlers={
+            CallbackAction.CALENDAR_APPROVE: calendar_callback_handler,
+            CallbackAction.CALENDAR_DECLINE: calendar_callback_handler,
+        }
+    )
+    logger.info(
+        "callback_handlers_registered actions=%s",
+        ",".join(action.value for action in callback_registry.registered_actions),
+    )
+
     router = MessageRouterService(
         context_service=context_service,
         intent_detector=intent_detector,
         handler_registry=handler_registry,
     )
-    telegram_service = TelegramService(router=router, stt_service=stt_service)
+    callback_router = CallbackRouterService(
+        context_service=context_service,
+        handler_registry=callback_registry,
+    )
+    telegram_service = TelegramService(
+        router=router,
+        stt_service=stt_service,
+        callback_router=callback_router,
+    )
 
     logger.info("Starting %s in %s", settings.app_name, settings.app_env)
     app = build_telegram_app(settings=settings, telegram_service=telegram_service)

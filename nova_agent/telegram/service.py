@@ -2,6 +2,7 @@ import logging
 
 from nova_agent.models.message import IncomingMessage
 from nova_agent.models.response import AgentResponse
+from nova_agent.services.callback_router import CallbackRouterService
 from nova_agent.services.message_router import MessageRouterService
 from nova_agent.stt.service import SttService
 
@@ -9,9 +10,15 @@ logger = logging.getLogger(__name__)
 
 
 class TelegramService:
-    def __init__(self, router: MessageRouterService, stt_service: SttService) -> None:
+    def __init__(
+        self,
+        router: MessageRouterService,
+        stt_service: SttService,
+        callback_router: CallbackRouterService,
+    ) -> None:
         self._router = router
         self._stt_service = stt_service
+        self._callback_router = callback_router
 
     async def process_message(self, user_id: int, chat_id: int, text: str) -> AgentResponse:
         logger.info("telegram_service_process_message_started")
@@ -38,3 +45,23 @@ class TelegramService:
 
         logger.info("telegram_service_process_voice_transcribed transcript_chars=%s", len(transcript))
         return await self.process_message(user_id=user_id, chat_id=chat_id, text=transcript)
+
+    async def process_callback(
+        self,
+        user_id: int,
+        chat_id: int,
+        callback_data: str,
+    ) -> AgentResponse:
+        """Apply a button press.
+
+        Raises:
+            InvalidCallbackDataError: the payload is stale, forged or unhandled.
+        """
+        logger.info("telegram_service_process_callback_started")
+        response = await self._callback_router.handle(
+            user_id=user_id,
+            chat_id=chat_id,
+            callback_data=callback_data,
+        )
+        logger.info("telegram_service_process_callback_finished provider=%s", response.provider)
+        return response

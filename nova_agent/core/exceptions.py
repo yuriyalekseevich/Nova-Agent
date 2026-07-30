@@ -12,3 +12,19 @@ class AIProviderError(NovaAgentError):
 
 class MessageHandlingError(NovaAgentError):
     """Raised when message processing fails."""
+
+
+class EventParsingError(NovaAgentError):
+    """Raised when a model reply cannot be turned into a calendar request."""
+
+
+class CalendarError(NovaAgentError):
+    """Base error for the calendar integration."""
+
+
+class CalendarUnavailableError(CalendarError):
+    """Raised when the calendar backend rejects a call or cannot be reached."""
+
+
+class InvalidCallbackDataError(NovaAgentError):
+    """Raised when inline-keyboard callback data cannot be routed."""
