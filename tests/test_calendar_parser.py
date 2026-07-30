@@ -163,6 +163,60 @@ async def test_an_availability_question_becomes_a_window() -> None:
 
 
 @pytest.mark.asyncio
+async def test_an_agenda_question_becomes_a_list_events_window() -> None:
+    request, _ = await _parse(
+        _reply(
+            action="list_events",
+            start="2026-07-31T00:00:00+03:00",
+            end="2026-07-31T23:59:00+03:00",
+        )
+    )
+
+    assert request.action is CalendarAction.LIST_EVENTS
+    assert request.window is not None
+    assert request.window.start == datetime(2026, 7, 31, 0, 0, tzinfo=KYIV)
+    assert request.window.end == datetime(2026, 7, 31, 23, 59, tzinfo=KYIV)
+    assert request.draft is None
+
+
+@pytest.mark.asyncio
+async def test_a_list_events_request_without_an_end_fills_local_end_of_day() -> None:
+    request, _ = await _parse(_reply(action="list_events", start="2026-07-31T00:00:00"))
+
+    assert request.action is CalendarAction.LIST_EVENTS
+    assert request.window is not None
+    assert request.window.end == datetime(2026, 7, 31, 23, 59, tzinfo=KYIV)
+
+
+@pytest.mark.asyncio
+async def test_a_list_events_request_without_a_start_asks_instead_of_guessing() -> None:
+    request, _ = await _parse(_reply(action="list_events"))
+
+    assert request.action is CalendarAction.UNSUPPORTED
+
+
+@pytest.mark.asyncio
+async def test_find_slots_defaults_start_to_the_session_clock() -> None:
+    request, _ = await _parse(_reply(action="find_slots"))
+
+    assert request.action is CalendarAction.FIND_SLOTS
+    assert request.window is not None
+    assert request.window.start == datetime(2026, 7, 30, 15, 30, tzinfo=KYIV)
+    assert request.window.duration == timedelta(minutes=60)
+
+
+@pytest.mark.asyncio
+async def test_find_slots_uses_an_explicit_start_when_provided() -> None:
+    request, _ = await _parse(
+        _reply(action="find_slots", start="2026-07-31T09:00:00+03:00")
+    )
+
+    assert request.action is CalendarAction.FIND_SLOTS
+    assert request.window is not None
+    assert request.window.start == datetime(2026, 7, 31, 9, 0, tzinfo=KYIV)
+
+
+@pytest.mark.asyncio
 async def test_the_models_clarifying_question_is_passed_to_the_user() -> None:
     request, _ = await _parse(
         _reply(action="unsupported", clarification="Which day did you mean?")
@@ -271,6 +325,11 @@ async def test_the_prompt_grounds_the_model_in_the_users_clock() -> None:
     system_prompt = provider.system_prompts[0]
     assert "2026-07-30T15:30:00+03:00" in system_prompt
     assert "Europe/Kyiv" in system_prompt
+    assert "24-hour military format" in system_prompt
+    assert "Do not default to midnight UTC" in system_prompt
+    assert "list_events" in system_prompt
+    assert "find_slots" in system_prompt
+    assert "working hours" in system_prompt
     assert provider.user_prompts == ["Schedule a meeting with John tomorrow at 3 PM"]
 
 

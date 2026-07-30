@@ -80,3 +80,30 @@ def test_no_action_value_is_a_prefix_of_another() -> None:
     for value in values:
         others = [other for other in values if other != value]
         assert not any(other.startswith(value) for other in others)
+
+
+def test_indexed_callback_data_round_trips_with_option() -> None:
+    data = build_callback_data(CallbackAction.CALENDAR_SELECT_ALT, TOKEN, index=3)
+
+    callback = parse_callback_data(user_id=7, chat_id=9, data=data)
+
+    assert callback.action is CallbackAction.CALENDAR_SELECT_ALT
+    assert callback.token == TOKEN
+    assert callback.option == 3
+    assert len(data.encode("utf-8")) <= CALLBACK_DATA_MAX_LENGTH
+
+
+def test_indexed_callback_data_survives_underscores_in_the_token() -> None:
+    data = build_callback_data(
+        CallbackAction.CALENDAR_SELECT_ALT, TOKEN_WITH_URLSAFE_CHARS, index=0
+    )
+
+    callback = parse_callback_data(user_id=1, chat_id=1, data=data)
+
+    assert callback.token == TOKEN_WITH_URLSAFE_CHARS
+    assert callback.option == 0
+
+
+def test_building_rejects_an_out_of_range_index() -> None:
+    with pytest.raises(ValueError):
+        build_callback_data(CallbackAction.CALENDAR_SELECT_ALT, TOKEN, index=10)

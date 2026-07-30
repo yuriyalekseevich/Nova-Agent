@@ -1,9 +1,9 @@
 import logging
 import secrets
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from datetime import datetime, timedelta, timezone
 
-from nova_agent.models.calendar import EventDraft, PendingEvent
+from nova_agent.models.calendar import EventDraft, PendingEvent, TimeWindow
 
 logger = logging.getLogger(__name__)
 
@@ -23,6 +23,10 @@ class PendingEventStore:
     * ``claim`` removes the draft, so a double tap cannot create two events;
     * drafts expire and the store is capacity-bounded, so an abandoned
       conversation cannot pin event details in memory forever.
+
+    ``peek`` / ``set_alternative_slots`` let conflict resolution enrich a draft
+    without consuming it, so Find Alternatives can rewrite the keyboard while
+    Book Anyway and Decline remain valid.
 
     Every method is synchronous and awaits nothing, so it runs to completion
     between event-loop steps; concurrent updates cannot interleave inside a claim.
@@ -55,7 +59,7 @@ class PendingEventStore:
         draft: EventDraft,
         user_id: int,
         chat_id: int,
-        alternative_start: datetime | None = None,
+        alternative_slots: Sequence[TimeWindow] | None = None,
     ) -> PendingEvent:
         """Store a draft under a fresh token and return the stored record."""
         now = self._clock()
@@ -68,7 +72,7 @@ class PendingEventStore:
             chat_id=chat_id,
             draft=draft,
             expires_at=now + self._ttl,
-            alternative_start=alternative_start,
+            alternative_slots=list(alternative_slots) if alternative_slots is not None else None,
         )
         self._entries[pending.token] = pending
         logger.info(
@@ -77,6 +81,49 @@ class PendingEventStore:
             len(self._entries),
         )
         return pending
+
+    def peek(self, token: str, user_id: int, chat_id: int) -> PendingEvent | None:
+        """Return the draft without consuming it, or ``None`` if it cannot be used."""
+        pending = self._entries.get(token)
+        if pending is None:
+            logger.warning("pending_event_peek_unknown_token")
+            return None
+
+        if not pending.belongs_to(user_id=user_id, chat_id=chat_id):
+            logger.warning(
+                "pending_event_peek_owner_mismatch owner_user_id=%s peek_user_id=%s",
+                pending.user_id,
+                user_id,
+            )
+            return None
+
+        if pending.is_expired(self._clock()):
+            del self._entries[token]
+            logger.info("pending_event_peek_expired")
+            return None
+
+        return pending
+
+    def set_alternative_slots(
+        self,
+        token: str,
+        user_id: int,
+        chat_id: int,
+        slots: Sequence[TimeWindow],
+    ) -> PendingEvent | None:
+        """Attach free alternatives to a still-pending draft without consuming it."""
+        pending = self.peek(token=token, user_id=user_id, chat_id=chat_id)
+        if pending is None:
+            return None
+
+        updated = pending.model_copy(update={"alternative_slots": list(slots)})
+        self._entries[token] = updated
+        logger.info(
+            "pending_event_alternatives_set count=%s pending_count=%s",
+            len(slots),
+            len(self._entries),
+        )
+        return updated
 
     def claim(self, token: str, user_id: int, chat_id: int) -> PendingEvent | None:
         """Take the draft for ``token`` if this user may act on it, else ``None``.

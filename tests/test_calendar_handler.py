@@ -1,17 +1,21 @@
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from typing import Any
 from zoneinfo import ZoneInfo
 
 import pytest
 
 from nova_agent.config.constants import (
+    CALENDAR_AGENDA_CLEAR_MESSAGE,
+    CALENDAR_AGENDA_HEADER,
     CALENDAR_APPROVE_BUTTON_LABEL,
     CALENDAR_BOOK_ANYWAY_BUTTON_LABEL,
-    CALENDAR_BOOK_NEXT_SLOT_BUTTON_LABEL,
     CALENDAR_CONFLICT_DECLINE_BUTTON_LABEL,
     CALENDAR_DECLINE_BUTTON_LABEL,
+    CALENDAR_FIND_ALTERNATIVES_BUTTON_LABEL,
     CALENDAR_HANDLER_NAME,
+    CALENDAR_NO_SLOTS_MESSAGE,
     CALENDAR_REQUEST_UNCLEAR_MESSAGE,
+    CALENDAR_SLOTS_HEADER,
     CALENDAR_UNAVAILABLE_MESSAGE,
 )
 from nova_agent.core.exceptions import CalendarUnavailableError, EventParsingError
@@ -60,15 +64,16 @@ class _StubCalendarService:
         self,
         is_free: bool = True,
         error: Exception | None = None,
-        next_slot: datetime | None = None,
-        next_slot_error: Exception | None = None,
+        events: list[dict[str, Any]] | None = None,
+        slots: list[TimeWindow] | None = None,
     ) -> None:
         self._is_free = is_free
         self._error = error
-        self._next_slot = next_slot if next_slot is not None else START + timedelta(hours=1)
-        self._next_slot_error = next_slot_error
+        self._events = events if events is not None else []
+        self._slots = slots
         self.availability_calls: list[tuple[datetime, datetime]] = []
-        self.next_slot_calls: list[tuple[datetime, int]] = []
+        self.list_events_calls: list[tuple[datetime, datetime]] = []
+        self.available_slots_calls: list[tuple[datetime, int, bool]] = []
         self.created_events: list[dict[str, Any]] = []
 
     async def check_availability(self, start_time: datetime, end_time: datetime) -> bool:
@@ -77,15 +82,41 @@ class _StubCalendarService:
             raise self._error
         return self._is_free
 
+    async def list_events(
+        self,
+        start_time: datetime,
+        end_time: datetime,
+    ) -> list[dict[str, Any]]:
+        self.list_events_calls.append((start_time, end_time))
+        if self._error is not None:
+            raise self._error
+        return list(self._events)
+
     async def find_next_available_slot(
         self,
         start_time: datetime,
         duration_minutes: int,
     ) -> datetime:
-        self.next_slot_calls.append((start_time, duration_minutes))
-        if self._next_slot_error is not None:
-            raise self._next_slot_error
-        return self._next_slot
+        slots = await self.find_available_slots(start_time, duration_minutes, limit=1)
+        return slots[0].start
+
+    async def find_available_slots(
+        self,
+        after: datetime,
+        duration_minutes: int,
+        limit: int = 5,
+        *,
+        working_hours_only: bool = False,
+    ) -> list[TimeWindow]:
+        self.available_slots_calls.append((after, duration_minutes, working_hours_only))
+        if self._error is not None:
+            raise self._error
+        if self._slots is not None:
+            return self._slots[:limit]
+        return [
+            TimeWindow(start=after + timedelta(hours=1), end=after + timedelta(hours=2))
+            for _ in range(limit)
+        ]
 
     async def create_event(
         self,
@@ -134,14 +165,11 @@ def _build_handler(
     parse_error: Exception | None = None,
     is_free: bool = True,
     service_error: Exception | None = None,
-    next_slot: datetime | None = None,
-    next_slot_error: Exception | None = None,
+    events: list[dict[str, Any]] | None = None,
+    slots: list[TimeWindow] | None = None,
 ) -> tuple[CalendarHandler, _StubCalendarService, PendingEventStore]:
     calendar_service = _StubCalendarService(
-        is_free=is_free,
-        error=service_error,
-        next_slot=next_slot,
-        next_slot_error=next_slot_error,
+        is_free=is_free, error=service_error, events=events, slots=slots
     )
     store = PendingEventStore()
     handler = CalendarHandler(
@@ -212,51 +240,96 @@ async def test_the_draft_shows_the_user_what_will_be_booked() -> None:
     assert "15:00-16:00" in response.text
     assert "Quarterly planning" in response.text
     assert "free" in response.text
+    assert "(UTC)" not in response.text
 
 
 @pytest.mark.asyncio
-async def test_a_clashing_slot_offers_overlap_next_free_and_decline() -> None:
-    next_slot = START + timedelta(hours=1)
-    handler, calendar_service, store = _build_handler(is_free=False, next_slot=next_slot)
+async def test_user_tz_prefers_the_named_session_zone() -> None:
+    from nova_agent.services.calendar.handlers import _user_tz
+
+    context = RequestContext(
+        user_id=USER_ID,
+        chat_id=CHAT_ID,
+        # Deliberately mismatched tzinfo: the named zone must win for Croatia/Kyiv.
+        current_datetime=datetime(2026, 7, 30, 19, 0, tzinfo=timezone.utc),
+        timezone="Europe/Zagreb",
+    )
+
+    assert str(_user_tz(context)) == "Europe/Zagreb"
+
+
+@pytest.mark.asyncio
+async def test_draft_times_stored_in_utc_are_shown_in_the_users_timezone() -> None:
+    """Presentation converts for display; the pending draft keeps the UTC instant."""
+    utc_start = datetime(2026, 7, 31, 12, 0, tzinfo=timezone.utc)
+    utc_end = datetime(2026, 7, 31, 13, 0, tzinfo=timezone.utc)
+    request = ParsedCalendarRequest(
+        action=CalendarAction.CREATE_EVENT,
+        draft=EventDraft(
+            summary="Meeting with John",
+            window=TimeWindow(start=utc_start, end=utc_end),
+        ),
+    )
+    handler, _, store = _build_handler(request)
 
     response = await _handle(handler)
 
-    assert "busy" in response.text
-    assert "Nearest free slot" in response.text
+    assert "15:00-16:00" in response.text
+    assert "(UTC)" not in response.text
+    assert "EEST" in response.text or "+03" in response.text
+    token = parse_callback_data(
+        user_id=USER_ID, chat_id=CHAT_ID, data=response.buttons[0].callback_data
+    ).token
+    pending = store.peek(token=token, user_id=USER_ID, chat_id=CHAT_ID)
+    assert pending is not None
+    assert pending.draft.window.start == utc_start
+    assert pending.draft.window.end == utc_end
+
+
+@pytest.mark.asyncio
+async def test_agenda_event_times_in_utc_are_shown_in_the_users_timezone() -> None:
+    day_start = datetime(2026, 7, 31, 0, 0, tzinfo=KYIV)
+    day_end = datetime(2026, 7, 31, 23, 59, tzinfo=KYIV)
+    request = ParsedCalendarRequest(
+        action=CalendarAction.LIST_EVENTS,
+        window=TimeWindow(start=day_start, end=day_end),
+    )
+    events = [
+        {
+            "summary": "Standup",
+            "start": {"dateTime": "2026-07-31T07:00:00Z"},
+            "end": {"dateTime": "2026-07-31T08:00:00Z"},
+        }
+    ]
+    handler, _, _ = _build_handler(request, events=events)
+
+    response = await _handle(handler, "Do I have meetings tomorrow?")
+
+    assert "• 10:00 - 11:00 | Standup" in response.text
+    assert "07:00" not in response.text
+
+
+@pytest.mark.asyncio
+async def test_a_clashing_slot_offers_overlap_find_alternatives_and_decline() -> None:
+    handler, calendar_service, store = _build_handler(is_free=False)
+
+    response = await _handle(handler)
+
+    assert "overlaps" in response.text
     assert [button.label for button in response.buttons] == [
         CALENDAR_BOOK_ANYWAY_BUTTON_LABEL,
-        CALENDAR_BOOK_NEXT_SLOT_BUTTON_LABEL.format(time="Fri 31 Jul 2026, 16:00"),
+        CALENDAR_FIND_ALTERNATIVES_BUTTON_LABEL,
         CALENDAR_CONFLICT_DECLINE_BUTTON_LABEL,
     ]
-    overlap, book_next, decline = (
+    overlap, find_alts, decline = (
         parse_callback_data(user_id=USER_ID, chat_id=CHAT_ID, data=button.callback_data)
         for button in response.buttons
     )
     assert overlap.action is CallbackAction.CALENDAR_APPROVE_OVERLAP
-    assert book_next.action is CallbackAction.CALENDAR_BOOK_NEXT_SLOT
+    assert find_alts.action is CallbackAction.CALENDAR_FIND_ALTERNATIVES
     assert decline.action is CallbackAction.CALENDAR_DECLINE
-    assert overlap.token == book_next.token == decline.token
-    assert calendar_service.next_slot_calls == [(START, 60)]
-    assert store.pending_count == 1
-    claimed = store.claim(token=overlap.token, user_id=USER_ID, chat_id=CHAT_ID)
-    assert claimed is not None
-    assert claimed.alternative_start == next_slot
-
-
-@pytest.mark.asyncio
-async def test_a_clashing_slot_without_a_free_alternative_still_offers_overlap() -> None:
-    handler, _, store = _build_handler(
-        is_free=False,
-        next_slot_error=CalendarUnavailableError("no slot"),
-    )
-
-    response = await _handle(handler)
-
-    assert "could not find a nearby free slot" in response.text
-    assert [button.label for button in response.buttons] == [
-        CALENDAR_BOOK_ANYWAY_BUTTON_LABEL,
-        CALENDAR_CONFLICT_DECLINE_BUTTON_LABEL,
-    ]
+    assert overlap.token == find_alts.token == decline.token
+    assert calendar_service.available_slots_calls == []
     assert store.pending_count == 1
 
 
@@ -320,6 +393,105 @@ async def test_a_multi_day_window_is_described_with_both_dates() -> None:
 
     assert "Fri 31 Jul 2026" in response.text
     assert "Sun 02 Aug 2026" in response.text
+
+
+@pytest.mark.asyncio
+async def test_an_empty_agenda_is_confirmed_as_clear() -> None:
+    day_start = datetime(2026, 7, 31, 0, 0, tzinfo=KYIV)
+    day_end = datetime(2026, 7, 31, 23, 59, tzinfo=KYIV)
+    request = ParsedCalendarRequest(
+        action=CalendarAction.LIST_EVENTS,
+        window=TimeWindow(start=day_start, end=day_end),
+    )
+    handler, calendar_service, store = _build_handler(request)
+
+    response = await _handle(handler, "Do I have meetings tomorrow?")
+
+    assert response.text == CALENDAR_AGENDA_CLEAR_MESSAGE
+    assert response.buttons == ()
+    assert calendar_service.list_events_calls == [(day_start, day_end)]
+    assert store.pending_count == 0
+
+
+@pytest.mark.asyncio
+async def test_an_agenda_with_events_is_rendered_as_a_markdown_list() -> None:
+    day_start = datetime(2026, 7, 31, 0, 0, tzinfo=KYIV)
+    day_end = datetime(2026, 7, 31, 23, 59, tzinfo=KYIV)
+    request = ParsedCalendarRequest(
+        action=CalendarAction.LIST_EVENTS,
+        window=TimeWindow(start=day_start, end=day_end),
+    )
+    events = [
+        {
+            "summary": "Standup",
+            "start": {"dateTime": "2026-07-31T10:00:00+03:00"},
+            "end": {"dateTime": "2026-07-31T11:00:00+03:00"},
+        },
+        {
+            "summary": "Offsite",
+            "start": {"date": "2026-07-31"},
+            "end": {"date": "2026-08-01"},
+        },
+    ]
+    handler, _, _ = _build_handler(request, events=events)
+
+    response = await _handle(handler, "What's on my agenda tomorrow?")
+
+    assert CALENDAR_AGENDA_HEADER in response.text
+    assert "• 10:00 - 11:00 | Standup" in response.text
+    assert "• All day | Offsite" in response.text
+    assert response.buttons == ()
+
+
+@pytest.mark.asyncio
+async def test_find_slots_searches_working_hours_only_and_lists_results() -> None:
+    now = datetime(2026, 7, 30, 21, 8, tzinfo=KYIV)
+    morning = TimeWindow(
+        start=datetime(2026, 7, 31, 9, 0, tzinfo=KYIV),
+        end=datetime(2026, 7, 31, 10, 0, tzinfo=KYIV),
+    )
+    request = ParsedCalendarRequest(
+        action=CalendarAction.FIND_SLOTS,
+        window=TimeWindow(start=now, end=now + timedelta(hours=1)),
+    )
+    handler, calendar_service, store = _build_handler(request, slots=[morning])
+
+    response = await _handle(handler, "nearest empty slots to book a new meeting")
+
+    assert CALENDAR_SLOTS_HEADER in response.text
+    assert "09:00-10:00" in response.text
+    assert "22:" not in response.text
+    assert calendar_service.available_slots_calls == [(now, 60, True)]
+    assert response.buttons == ()
+    assert store.pending_count == 0
+
+
+@pytest.mark.asyncio
+async def test_find_slots_reports_when_no_working_hour_gap_exists() -> None:
+    now = datetime(2026, 7, 30, 21, 8, tzinfo=KYIV)
+    request = ParsedCalendarRequest(
+        action=CalendarAction.FIND_SLOTS,
+        window=TimeWindow(start=now, end=now + timedelta(hours=1)),
+    )
+    handler, _, _ = _build_handler(request, slots=[])
+
+    response = await _handle(handler, "find free slots")
+
+    assert response.text == CALENDAR_NO_SLOTS_MESSAGE
+
+
+@pytest.mark.asyncio
+async def test_an_agenda_query_surfaces_calendar_outages() -> None:
+    request = ParsedCalendarRequest(
+        action=CalendarAction.LIST_EVENTS,
+        window=TimeWindow(start=START, end=END),
+    )
+    handler, _, store = _build_handler(request, service_error=CalendarUnavailableError("boom"))
+
+    response = await _handle(handler, "Do I have meetings tomorrow?")
+
+    assert response.text == CALENDAR_UNAVAILABLE_MESSAGE
+    assert store.pending_count == 0
 
 
 @pytest.mark.asyncio

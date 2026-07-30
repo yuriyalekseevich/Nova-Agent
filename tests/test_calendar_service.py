@@ -44,18 +44,46 @@ class _FakeFreeBusy:
 
 
 class _FakeEvents:
-    def __init__(self, response: dict[str, Any], error: Exception | None = None):
-        self._response = response
+    def __init__(
+        self,
+        response: dict[str, Any] | None = None,
+        error: Exception | None = None,
+        list_response: dict[str, Any] | None = None,
+    ):
+        self._response = response if response is not None else {"id": "evt-1"}
         self._error = error
+        self._list_response = list_response if list_response is not None else {"items": []}
         self.last_calendar_id: str | None = None
         self.last_body: dict[str, Any] | None = None
+        self.last_list_kwargs: dict[str, Any] | None = None
         self.call_count = 0
+        self.list_call_count = 0
 
     def insert(self, *, calendarId: str, body: dict[str, Any]) -> _FakeRequest:  # noqa: N803
         self.call_count += 1
         self.last_calendar_id = calendarId
         self.last_body = body
         return _FakeRequest(self._response, self._error)
+
+    def list(  # noqa: A003
+        self,
+        *,
+        calendarId: str,  # noqa: N803
+        timeMin: str,  # noqa: N803
+        timeMax: str,  # noqa: N803
+        singleEvents: bool = True,  # noqa: N803
+        orderBy: str = "startTime",  # noqa: N803
+    ) -> _FakeRequest:
+        self.list_call_count += 1
+        self.last_calendar_id = calendarId
+        self.last_list_kwargs = {
+            "calendarId": calendarId,
+            "timeMin": timeMin,
+            "timeMax": timeMax,
+            "singleEvents": singleEvents,
+            "orderBy": orderBy,
+        }
+        return _FakeRequest(self._list_response, self._error)
 
 
 class _FakeCalendarApiClient:
@@ -280,6 +308,55 @@ async def test_a_slow_call_times_out_instead_of_blocking_the_bot() -> None:
 
 
 @pytest.mark.asyncio
+async def test_list_events_queries_google_ordered_by_start_time() -> None:
+    events = _FakeEvents(
+        list_response={
+            "items": [
+                {
+                    "summary": "Standup",
+                    "start": {"dateTime": "2026-07-31T10:00:00+03:00"},
+                    "end": {"dateTime": "2026-07-31T11:00:00+03:00"},
+                }
+            ]
+        }
+    )
+    service, _, event_resource = _build_service(events=events)
+    day_start = datetime(2026, 7, 31, 0, 0, tzinfo=KYIV)
+    day_end = datetime(2026, 7, 31, 23, 59, tzinfo=KYIV)
+
+    listed = await service.list_events(day_start, day_end)
+
+    assert len(listed) == 1
+    assert listed[0]["summary"] == "Standup"
+    assert event_resource.last_list_kwargs == {
+        "calendarId": CALENDAR_ID,
+        "timeMin": "2026-07-31T00:00:00+03:00",
+        "timeMax": "2026-07-31T23:59:00+03:00",
+        "singleEvents": True,
+        "orderBy": "startTime",
+    }
+
+
+@pytest.mark.asyncio
+async def test_list_events_returns_an_empty_list_when_google_has_no_items() -> None:
+    service, _, _ = _build_service(events=_FakeEvents(list_response={}))
+
+    listed = await service.list_events(START, END)
+
+    assert listed == []
+
+
+@pytest.mark.asyncio
+async def test_list_events_rejects_naive_datetimes_before_any_api_call() -> None:
+    service, _, events = _build_service()
+
+    with pytest.raises(ValueError):
+        await service.list_events(START.replace(tzinfo=None), END)
+
+    assert events.list_call_count == 0
+
+
+@pytest.mark.asyncio
 async def test_find_next_available_slot_skips_the_busy_window() -> None:
     freebusy = _FakeFreeBusy(
         {
@@ -348,6 +425,111 @@ async def test_find_next_available_slot_rejects_a_non_positive_duration() -> Non
         await service.find_next_available_slot(START, duration_minutes=0)
 
     assert freebusy.last_body is None
+
+
+@pytest.mark.asyncio
+async def test_find_available_slots_returns_multiple_working_hour_windows() -> None:
+    freebusy = _FakeFreeBusy(
+        {
+            "calendars": {
+                CALENDAR_ID: {
+                    "busy": [
+                        {"start": START.isoformat(), "end": END.isoformat()},
+                    ]
+                }
+            }
+        }
+    )
+    service, _, _ = _build_service(freebusy=freebusy)
+
+    slots = await service.find_available_slots(after=START, duration_minutes=60, limit=3)
+
+    assert len(slots) == 3
+    assert slots[0].start == datetime(2026, 7, 31, 16, 0, tzinfo=KYIV)
+    assert slots[1].start == datetime(2026, 7, 31, 17, 0, tzinfo=KYIV)
+    assert all(slot.start.hour >= 9 for slot in slots)
+    assert all(slot.end.hour <= 18 for slot in slots)
+
+
+@pytest.mark.asyncio
+async def test_find_available_slots_aligns_off_grid_now_to_hourly_working_starts() -> None:
+    """A 21:08 ask must suggest 09:00, 10:00… not 09:15, 10:15."""
+    service, _, _ = _build_service()
+
+    slots = await service.find_available_slots(
+        after=datetime(2026, 7, 30, 21, 8, tzinfo=KYIV),
+        duration_minutes=60,
+        limit=3,
+        working_hours_only=True,
+    )
+
+    assert [slot.start for slot in slots] == [
+        datetime(2026, 7, 31, 9, 0, tzinfo=KYIV),
+        datetime(2026, 7, 31, 10, 0, tzinfo=KYIV),
+        datetime(2026, 7, 31, 11, 0, tzinfo=KYIV),
+    ]
+
+
+@pytest.mark.asyncio
+async def test_find_available_slots_working_hours_only_skips_evening_gaps() -> None:
+    evening_busy_end = datetime(2026, 7, 31, 20, 0, tzinfo=KYIV)
+    freebusy = _FakeFreeBusy(
+        {
+            "calendars": {
+                CALENDAR_ID: {
+                    "busy": [
+                        {
+                            "start": datetime(2026, 7, 31, 9, 0, tzinfo=KYIV).isoformat(),
+                            "end": evening_busy_end.isoformat(),
+                        },
+                    ]
+                }
+            }
+        }
+    )
+    service, _, _ = _build_service(freebusy=freebusy)
+
+    slots = await service.find_available_slots(
+        after=datetime(2026, 7, 31, 19, 0, tzinfo=KYIV),
+        duration_minutes=60,
+        limit=2,
+        working_hours_only=True,
+    )
+
+    assert len(slots) == 2
+    assert all(9 <= slot.start.hour < 18 for slot in slots)
+    assert all(slot.end.hour <= 18 for slot in slots)
+    assert slots[0].start == datetime(2026, 8, 1, 9, 0, tzinfo=KYIV)
+
+
+@pytest.mark.asyncio
+async def test_find_available_slots_prefers_working_hours_over_evening() -> None:
+    """A late evening gap should lose to the next morning's working-hour slot."""
+    evening_busy_end = datetime(2026, 7, 31, 20, 0, tzinfo=KYIV)
+    freebusy = _FakeFreeBusy(
+        {
+            "calendars": {
+                CALENDAR_ID: {
+                    "busy": [
+                        {
+                            "start": datetime(2026, 7, 31, 9, 0, tzinfo=KYIV).isoformat(),
+                            "end": evening_busy_end.isoformat(),
+                        },
+                    ]
+                }
+            }
+        }
+    )
+    service, _, _ = _build_service(freebusy=freebusy)
+
+    slots = await service.find_available_slots(
+        after=datetime(2026, 7, 31, 9, 0, tzinfo=KYIV),
+        duration_minutes=60,
+        limit=1,
+    )
+
+    assert len(slots) == 1
+    assert slots[0].start == datetime(2026, 8, 1, 9, 0, tzinfo=KYIV)
 
 
 @pytest.mark.asyncio

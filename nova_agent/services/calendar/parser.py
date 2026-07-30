@@ -65,9 +65,8 @@ class AICalendarRequestParser:
 
     Only the prompt-safe view of the context is sent (``to_prompt_variables``), so
     the provider learns what time it is for the user but never who they are.
-    Times come back as local wall-clock strings and are anchored to the session
-    timezone here - models are far more reliable at "15:00 tomorrow" than at
-    computing a UTC offset, and a wrong offset would book the wrong hour.
+    The prompt requires 24-hour ISO datetimes with an explicit UTC offset; a
+    naive string is still anchored to the session timezone here as a fallback.
     """
 
     def __init__(
@@ -123,6 +122,10 @@ class AICalendarRequestParser:
             return self._build_create_request(extraction, tzinfo)
         if action is CalendarAction.CHECK_AVAILABILITY:
             return self._build_availability_request(extraction, tzinfo)
+        if action is CalendarAction.LIST_EVENTS:
+            return self._build_list_request(extraction, tzinfo)
+        if action is CalendarAction.FIND_SLOTS:
+            return self._build_find_slots_request(extraction, tzinfo, context)
         return _unsupported(extraction.clarification)
 
     def _build_create_request(
@@ -157,6 +160,53 @@ class AICalendarRequestParser:
             action=CalendarAction.CHECK_AVAILABILITY,
             window=self._build_window(extraction, tzinfo),
         )
+
+    def _build_list_request(
+        self,
+        extraction: _RawExtraction,
+        tzinfo: ZoneInfo,
+    ) -> ParsedCalendarRequest:
+        if not extraction.start:
+            logger.info("calendar_parser_incomplete_list_request")
+            return _unsupported(extraction.clarification)
+
+        start = _parse_datetime(extraction.start, tzinfo)
+        end = _parse_datetime(extraction.end, tzinfo) if extraction.end else None
+        if end is None or end <= start:
+            # Agenda queries are day-scoped; fill a missing/invalid end with local 23:59.
+            end = start.replace(hour=23, minute=59, second=0, microsecond=0)
+            if end <= start:
+                end = start + self._default_duration
+
+        try:
+            window = TimeWindow(start=start, end=end)
+        except ValidationError as exc:
+            raise EventParsingError("Extracted time window is invalid") from exc
+
+        return ParsedCalendarRequest(action=CalendarAction.LIST_EVENTS, window=window)
+
+    def _build_find_slots_request(
+        self,
+        extraction: _RawExtraction,
+        tzinfo: ZoneInfo,
+        context: RequestContext,
+    ) -> ParsedCalendarRequest:
+        # Open-ended slot search starts "now" when the model omits a start.
+        if extraction.start:
+            start = _parse_datetime(extraction.start, tzinfo)
+        else:
+            start = context.current_datetime.astimezone(tzinfo)
+
+        end = _parse_datetime(extraction.end, tzinfo) if extraction.end else None
+        if end is None or end <= start:
+            end = start + self._default_duration
+
+        try:
+            window = TimeWindow(start=start, end=end)
+        except ValidationError as exc:
+            raise EventParsingError("Extracted time window is invalid") from exc
+
+        return ParsedCalendarRequest(action=CalendarAction.FIND_SLOTS, window=window)
 
     def _build_window(self, extraction: _RawExtraction, tzinfo: ZoneInfo) -> TimeWindow:
         start = _parse_datetime(extraction.start, tzinfo)

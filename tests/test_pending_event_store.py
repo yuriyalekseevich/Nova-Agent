@@ -145,6 +145,41 @@ def test_discard_forgets_a_draft_and_tolerates_unknown_tokens() -> None:
     assert store.pending_count == 0
 
 
+def test_peek_returns_the_draft_without_consuming_it() -> None:
+    store, _ = _build_store()
+    pending = store.reserve(draft=_build_draft(), user_id=USER_ID, chat_id=CHAT_ID)
+
+    peeked = store.peek(token=pending.token, user_id=USER_ID, chat_id=CHAT_ID)
+
+    assert peeked is not None
+    assert peeked.token == pending.token
+    assert store.pending_count == 1
+
+
+def test_set_alternative_slots_updates_the_pending_draft() -> None:
+    store, _ = _build_store()
+    pending = store.reserve(draft=_build_draft(), user_id=USER_ID, chat_id=CHAT_ID)
+    slots = [
+        TimeWindow(
+            start=datetime(2026, 7, 31, 16, 0, tzinfo=KYIV),
+            end=datetime(2026, 7, 31, 17, 0, tzinfo=KYIV),
+        )
+    ]
+
+    updated = store.set_alternative_slots(
+        token=pending.token,
+        user_id=USER_ID,
+        chat_id=CHAT_ID,
+        slots=slots,
+    )
+
+    assert updated is not None
+    assert updated.alternative_slots == slots
+    claimed = store.claim(token=pending.token, user_id=USER_ID, chat_id=CHAT_ID)
+    assert claimed is not None
+    assert claimed.alternative_slots == slots
+
+
 @pytest.mark.parametrize(
     ("ttl_seconds", "max_entries"),
     [(0.0, 10), (-1.0, 10), (900.0, 0), (900.0, -5)],

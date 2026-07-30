@@ -12,6 +12,8 @@ class CalendarAction(StrEnum):
 
     CREATE_EVENT = "create_event"
     CHECK_AVAILABILITY = "check_availability"
+    LIST_EVENTS = "list_events"
+    FIND_SLOTS = "find_slots"
     UNSUPPORTED = "unsupported"
 
 
@@ -75,6 +77,10 @@ class ParsedCalendarRequest(BaseModel):
             raise ValueError("create_event requires a draft")
         if self.action is CalendarAction.CHECK_AVAILABILITY and self.window is None:
             raise ValueError("check_availability requires a window")
+        if self.action is CalendarAction.LIST_EVENTS and self.window is None:
+            raise ValueError("list_events requires a window")
+        if self.action is CalendarAction.FIND_SLOTS and self.window is None:
+            raise ValueError("find_slots requires a window")
         if self.action is CalendarAction.UNSUPPORTED and not self.clarification:
             raise ValueError("unsupported requires a clarification for the user")
         return self
@@ -84,8 +90,9 @@ class PendingEvent(BaseModel):
     """An event draft awaiting the user's approval, addressed by an opaque token.
 
     ``user_id`` and ``chat_id`` are part of the record so a button press can only
-    be honoured for the conversation that produced it. ``alternative_start`` holds
-    the next free slot offered when the requested window was busy.
+    be honoured for the conversation that produced it. ``alternative_slots`` holds
+    free windows offered after a conflict, addressed by button index rather than
+    being packed into Telegram's 64-byte callback payload.
     """
 
     model_config = ConfigDict(frozen=True)
@@ -95,13 +102,13 @@ class PendingEvent(BaseModel):
     chat_id: int
     draft: EventDraft
     expires_at: datetime
-    alternative_start: datetime | None = None
+    alternative_slots: list[TimeWindow] | None = None
 
-    @field_validator("expires_at", "alternative_start")
+    @field_validator("expires_at")
     @classmethod
-    def _reject_naive_datetime(cls, value: datetime | None) -> datetime | None:
-        if value is not None and value.utcoffset() is None:
-            raise ValueError("pending event datetimes must be timezone-aware")
+    def _reject_naive_expiry(cls, value: datetime) -> datetime:
+        if value.utcoffset() is None:
+            raise ValueError("expires_at must be timezone-aware")
         return value
 
     def is_expired(self, now: datetime) -> bool:

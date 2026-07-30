@@ -75,6 +75,16 @@ def test_availability_request_requires_a_window() -> None:
         ParsedCalendarRequest(action=CalendarAction.CHECK_AVAILABILITY)
 
 
+def test_list_events_request_requires_a_window() -> None:
+    with pytest.raises(ValidationError):
+        ParsedCalendarRequest(action=CalendarAction.LIST_EVENTS)
+
+
+def test_find_slots_request_requires_a_window() -> None:
+    with pytest.raises(ValidationError):
+        ParsedCalendarRequest(action=CalendarAction.FIND_SLOTS)
+
+
 def test_unsupported_request_requires_a_clarification() -> None:
     with pytest.raises(ValidationError):
         ParsedCalendarRequest(action=CalendarAction.UNSUPPORTED)
@@ -86,6 +96,12 @@ def test_valid_requests_are_accepted_for_each_action() -> None:
     ).draft is not None
     assert ParsedCalendarRequest(
         action=CalendarAction.CHECK_AVAILABILITY, window=_build_window()
+    ).window is not None
+    assert ParsedCalendarRequest(
+        action=CalendarAction.LIST_EVENTS, window=_build_window()
+    ).window is not None
+    assert ParsedCalendarRequest(
+        action=CalendarAction.FIND_SLOTS, window=_build_window()
     ).window is not None
     assert ParsedCalendarRequest(
         action=CalendarAction.UNSUPPORTED, clarification="Which day?"
@@ -114,16 +130,23 @@ def test_pending_event_rejects_naive_expiry() -> None:
         )
 
 
-def test_pending_event_rejects_a_naive_alternative_start() -> None:
-    with pytest.raises(ValidationError):
-        PendingEvent(
-            token=TOKEN,
-            user_id=1,
-            chat_id=2,
-            draft=_build_draft(),
-            expires_at=datetime.now(timezone.utc),
-            alternative_start=datetime(2026, 7, 31, 16, 0),
-        )
+def test_pending_event_accepts_alternative_slots() -> None:
+    pending = PendingEvent(
+        token=TOKEN,
+        user_id=1,
+        chat_id=2,
+        draft=_build_draft(),
+        expires_at=datetime.now(timezone.utc) + timedelta(minutes=5),
+        alternative_slots=[
+            TimeWindow(
+                start=datetime(2026, 7, 31, 16, 0, tzinfo=KYIV),
+                end=datetime(2026, 7, 31, 17, 0, tzinfo=KYIV),
+            )
+        ],
+    )
+
+    assert pending.alternative_slots is not None
+    assert len(pending.alternative_slots) == 1
 
 
 def test_pending_event_expiry_is_inclusive_of_the_deadline() -> None:

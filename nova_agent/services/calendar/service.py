@@ -12,13 +12,18 @@ from googleapiclient.discovery import build  # type: ignore[import-untyped]
 from googleapiclient.errors import HttpError  # type: ignore[import-untyped]
 
 from nova_agent.config.constants import (
+    CALENDAR_AVAILABLE_SLOTS_DEFAULT_LIMIT,
+    CALENDAR_AVAILABLE_SLOTS_SEARCH_DAYS,
     CALENDAR_NEXT_SLOT_SEARCH_DAYS,
     CALENDAR_SLOT_STEP_LONG_MINUTES,
     CALENDAR_SLOT_STEP_SHORT_MINUTES,
+    CALENDAR_WORKING_HOURS_END,
+    CALENDAR_WORKING_HOURS_START,
     DEFAULT_TIMEOUT_SECONDS,
     EVENT_SUMMARY_MAX_LENGTH,
 )
 from nova_agent.core.exceptions import CalendarUnavailableError, ConfigurationError
+from nova_agent.models.calendar import TimeWindow
 
 logger = logging.getLogger(__name__)
 
@@ -43,12 +48,31 @@ class CalendarService(Protocol):
         """Create the event and return the created resource."""
         ...
 
+    async def list_events(
+        self,
+        start_time: datetime,
+        end_time: datetime,
+    ) -> list[dict[str, Any]]:
+        """Return events in ``[start_time, end_time)`` ordered by start time."""
+        ...
+
     async def find_next_available_slot(
         self,
         start_time: datetime,
         duration_minutes: int,
     ) -> datetime:
         """Return the start of the nearest free window after ``start_time``."""
+        ...
+
+    async def find_available_slots(
+        self,
+        after: datetime,
+        duration_minutes: int,
+        limit: int = CALENDAR_AVAILABLE_SLOTS_DEFAULT_LIMIT,
+        *,
+        working_hours_only: bool = False,
+    ) -> list[TimeWindow]:
+        """Return up to ``limit`` free windows of ``duration_minutes`` after ``after``."""
         ...
 
 
@@ -66,6 +90,17 @@ class FreeBusyResource(Protocol):
 
 class EventsResource(Protocol):
     def insert(self, *, calendarId: str, body: dict[str, Any]) -> CalendarApiRequest:  # noqa: N803
+        ...
+
+    def list(  # noqa: A003
+        self,
+        *,
+        calendarId: str,  # noqa: N803
+        timeMin: str,  # noqa: N803
+        timeMax: str,  # noqa: N803
+        singleEvents: bool = True,  # noqa: N803
+        orderBy: str = "startTime",  # noqa: N803
+    ) -> CalendarApiRequest:
         ...
 
 
@@ -181,21 +216,80 @@ class GoogleCalendarService(CalendarService):
         )
         return event
 
+    async def list_events(
+        self,
+        start_time: datetime,
+        end_time: datetime,
+    ) -> list[dict[str, Any]]:
+        """Fetch events ordered by start time within ``[start_time, end_time)``."""
+        _validate_window(start_time, end_time)
+        logger.info(
+            "google_calendar_events_list_started start=%s end=%s",
+            start_time.isoformat(timespec="seconds"),
+            end_time.isoformat(timespec="seconds"),
+        )
+
+        client = await self._get_client()
+        response = await self._execute(
+            lambda: client.events()
+            .list(
+                calendarId=self._calendar_id,
+                timeMin=start_time.isoformat(),
+                timeMax=end_time.isoformat(),
+                singleEvents=True,
+                orderBy="startTime",
+            )
+            .execute()
+        )
+
+        items = response.get("items")
+        events = [item for item in items if isinstance(item, dict)] if isinstance(items, list) else []
+        logger.info("google_calendar_events_list_finished count=%s", len(events))
+        return events
+
     async def find_next_available_slot(
         self,
         start_time: datetime,
         duration_minutes: int,
     ) -> datetime:
-        """Walk forward in 30/60-minute steps until a free window of the given length fits.
+        """Return the start of the nearest free window after ``start_time``."""
+        slots = await self.find_available_slots(
+            after=start_time,
+            duration_minutes=duration_minutes,
+            limit=1,
+            search_days=CALENDAR_NEXT_SLOT_SEARCH_DAYS,
+            skip_immediate=True,
+        )
+        if not slots:
+            raise CalendarUnavailableError(
+                f"No free {duration_minutes}-minute slot within {CALENDAR_NEXT_SLOT_SEARCH_DAYS} day(s)"
+            )
+        return slots[0].start
 
-        One free/busy query covers the whole search horizon so a busy afternoon does
-        not turn into dozens of round trips. Raises ``CalendarUnavailableError`` when
-        nothing free is found inside ``CALENDAR_NEXT_SLOT_SEARCH_DAYS``.
+    async def find_available_slots(
+        self,
+        after: datetime,
+        duration_minutes: int,
+        limit: int = CALENDAR_AVAILABLE_SLOTS_DEFAULT_LIMIT,
+        *,
+        search_days: int = CALENDAR_AVAILABLE_SLOTS_SEARCH_DAYS,
+        skip_immediate: bool = True,
+        working_hours_only: bool = False,
+    ) -> list[TimeWindow]:
+        """Find free windows of ``duration_minutes`` in the days after ``after``.
+
+        Prefers slots that fall inside local working hours (09:00-18:00). When
+        ``working_hours_only`` is false, fills any remaining quota with later
+        free windows outside those hours. One free/busy query covers the horizon.
         """
         if duration_minutes <= 0:
             raise ValueError("duration_minutes must be positive")
-        if start_time.utcoffset() is None:
-            raise ValueError("start_time must be timezone-aware")
+        if limit <= 0:
+            raise ValueError("limit must be positive")
+        if search_days <= 0:
+            raise ValueError("search_days must be positive")
+        if after.utcoffset() is None:
+            raise ValueError("after must be timezone-aware")
 
         step_minutes = (
             CALENDAR_SLOT_STEP_LONG_MINUTES
@@ -204,18 +298,21 @@ class GoogleCalendarService(CalendarService):
         )
         duration = timedelta(minutes=duration_minutes)
         step = timedelta(minutes=step_minutes)
-        search_end = start_time + timedelta(days=CALENDAR_NEXT_SLOT_SEARCH_DAYS)
+        search_end = after + timedelta(days=search_days)
         query_end = search_end + duration
 
         logger.info(
-            "google_calendar_next_slot_search_started start=%s duration_minutes=%s step_minutes=%s",
-            start_time.isoformat(timespec="seconds"),
+            "google_calendar_available_slots_search_started after=%s duration_minutes=%s "
+            "limit=%s step_minutes=%s working_hours_only=%s",
+            after.isoformat(timespec="seconds"),
             duration_minutes,
+            limit,
             step_minutes,
+            working_hours_only,
         )
 
         body = {
-            "timeMin": start_time.isoformat(),
+            "timeMin": after.isoformat(),
             "timeMax": query_end.isoformat(),
             "items": [{"id": self._calendar_id}],
         }
@@ -223,22 +320,32 @@ class GoogleCalendarService(CalendarService):
         response = await self._execute(lambda: client.freebusy().query(body=body).execute())
         busy_periods = _parse_busy_intervals(self._extract_busy_periods(response))
 
-        candidate = start_time + step
+        # Snap onto :00/:30 walls so "now" at 21:08 yields 09:00, 10:00… not 09:15.
+        candidate = _align_to_step_grid(after, step_minutes, skip_immediate=skip_immediate)
+        working: list[TimeWindow] = []
+        other: list[TimeWindow] = []
         while candidate + duration <= query_end:
+            if candidate > search_end:
+                break
+            if working_hours_only:
+                candidate = _advance_to_working_day_start(candidate, duration)
+                if candidate > search_end or candidate + duration > query_end:
+                    break
             candidate_end = candidate + duration
-            if candidate <= search_end and not _overlaps_any_busy(
-                candidate, candidate_end, busy_periods
-            ):
-                logger.info(
-                    "google_calendar_next_slot_search_finished start=%s",
-                    candidate.isoformat(timespec="seconds"),
-                )
-                return candidate
+            if not _overlaps_any_busy(candidate, candidate_end, busy_periods):
+                window = TimeWindow(start=candidate, end=candidate_end)
+                if _is_within_working_hours(candidate, candidate_end):
+                    working.append(window)
+                elif not working_hours_only:
+                    other.append(window)
+                # Keep scanning past evening gaps until working-hour quota is filled.
+                if len(working) >= limit:
+                    break
             candidate += step
 
-        raise CalendarUnavailableError(
-            f"No free {duration_minutes}-minute slot within {CALENDAR_NEXT_SLOT_SEARCH_DAYS} day(s)"
-        )
+        slots = working[:limit] if working_hours_only else (working + other)[:limit]
+        logger.info("google_calendar_available_slots_search_finished count=%s", len(slots))
+        return slots
 
     async def _get_client(self) -> CalendarApiClient:
         """Build the API client once, on first use.
@@ -364,6 +471,59 @@ def _overlaps_any_busy(
         if start < busy_end and end > busy_start:
             return True
     return False
+
+
+def _is_within_working_hours(start: datetime, end: datetime) -> bool:
+    """Prefer same-day slots that sit inside the local 09:00-18:00 window."""
+    if start.date() != end.date():
+        return False
+    day_start = start.replace(
+        hour=CALENDAR_WORKING_HOURS_START, minute=0, second=0, microsecond=0
+    )
+    day_end = start.replace(
+        hour=CALENDAR_WORKING_HOURS_END, minute=0, second=0, microsecond=0
+    )
+    return start >= day_start and end <= day_end
+
+
+def _align_to_step_grid(
+    after: datetime,
+    step_minutes: int,
+    *,
+    skip_immediate: bool,
+) -> datetime:
+    """Snap ``after`` forward onto a clean clock grid (e.g. :00 or :30).
+
+    Searching from an arbitrary "now" like 21:08 otherwise yields 09:15, 10:15…
+    instead of consecutive working-hour starts.
+    """
+    floored = after.replace(second=0, microsecond=0)
+    minutes_of_day = floored.hour * 60 + floored.minute
+    remainder = minutes_of_day % step_minutes
+    if remainder == 0:
+        return floored + timedelta(minutes=step_minutes) if skip_immediate else floored
+    return floored + timedelta(minutes=step_minutes - remainder)
+
+
+def _advance_to_working_day_start(candidate: datetime, duration: timedelta) -> datetime:
+    """Jump overnight/early-morning candidates to the next 09:00 working open."""
+    day_open = candidate.replace(
+        hour=CALENDAR_WORKING_HOURS_START, minute=0, second=0, microsecond=0
+    )
+    day_close = candidate.replace(
+        hour=CALENDAR_WORKING_HOURS_END, minute=0, second=0, microsecond=0
+    )
+    if candidate < day_open:
+        return day_open
+    if candidate + duration > day_close:
+        next_morning = (candidate + timedelta(days=1)).replace(
+            hour=CALENDAR_WORKING_HOURS_START,
+            minute=0,
+            second=0,
+            microsecond=0,
+        )
+        return next_morning
+    return candidate
 
 
 def _build_event_time(value: datetime) -> dict[str, str]:

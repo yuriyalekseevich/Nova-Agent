@@ -78,11 +78,32 @@ class _FakeFreeBusy:
 class _FakeEvents:
     def __init__(self) -> None:
         self.inserted: list[dict[str, Any]] = []
+        self.listed: list[dict[str, Any]] = []
 
     def insert(self, *, calendarId: str, body: dict[str, Any]) -> _FakeRequest:  # noqa: N803
         _ = calendarId
         self.inserted.append(body)
         return _FakeRequest({"id": "evt-1", "htmlLink": "https://calendar.google.com/evt-1"})
+
+    def list(  # noqa: A003
+        self,
+        *,
+        calendarId: str,  # noqa: N803
+        timeMin: str,  # noqa: N803
+        timeMax: str,  # noqa: N803
+        singleEvents: bool = True,  # noqa: N803
+        orderBy: str = "startTime",  # noqa: N803
+    ) -> _FakeRequest:
+        self.listed.append(
+            {
+                "calendarId": calendarId,
+                "timeMin": timeMin,
+                "timeMax": timeMax,
+                "singleEvents": singleEvents,
+                "orderBy": orderBy,
+            }
+        )
+        return _FakeRequest({"items": []})
 
 
 class _FakeCalendarApiClient:
@@ -142,7 +163,8 @@ def _build_stack(
             handlers={
                 CallbackAction.CALENDAR_APPROVE: callback_handler,
                 CallbackAction.CALENDAR_APPROVE_OVERLAP: callback_handler,
-                CallbackAction.CALENDAR_BOOK_NEXT_SLOT: callback_handler,
+                CallbackAction.CALENDAR_FIND_ALTERNATIVES: callback_handler,
+                CallbackAction.CALENDAR_SELECT_ALT: callback_handler,
                 CallbackAction.CALENDAR_DECLINE: callback_handler,
             }
         ),
@@ -191,7 +213,7 @@ async def test_booking_request_is_drafted_then_written_only_after_approval() -> 
 
 
 @pytest.mark.asyncio
-async def test_a_busy_slot_can_be_moved_to_the_next_free_window() -> None:
+async def test_a_busy_slot_can_be_resolved_via_find_alternatives() -> None:
     message_router, callback_router, events = _build_stack(
         busy=[
             {
@@ -205,17 +227,29 @@ async def test_a_busy_slot_can_be_moved_to_the_next_free_window() -> None:
         IncomingMessage(user_id=USER_ID, chat_id=CHAT_ID, text=BOOKING_REQUEST)
     )
 
-    assert "busy" in draft_response.text
+    assert "overlaps" in draft_response.text
     assert len(draft_response.buttons) == 3
+    assert events.inserted == []
+
+    alternatives = await callback_router.handle(
+        user_id=USER_ID,
+        chat_id=CHAT_ID,
+        callback_data=_callback_data_for(
+            draft_response, CallbackAction.CALENDAR_FIND_ALTERNATIVES
+        ),
+    )
+
+    assert "free slots" in alternatives.text.lower()
+    assert len(alternatives.buttons) >= 2
     assert events.inserted == []
 
     booked = await callback_router.handle(
         user_id=USER_ID,
         chat_id=CHAT_ID,
-        callback_data=_callback_data_for(draft_response, CallbackAction.CALENDAR_BOOK_NEXT_SLOT),
+        callback_data=_callback_data_for(alternatives, CallbackAction.CALENDAR_SELECT_ALT),
     )
 
-    assert booked.text == CALENDAR_EVENT_CREATED_MESSAGE
+    assert "Event successfully added for" in booked.text
     assert events.inserted == [
         {
             "summary": "Meeting with John",
@@ -274,6 +308,14 @@ async def test_the_drafted_time_is_resolved_in_the_users_timezone() -> None:
 def test_the_booking_phrase_is_detected_as_a_calendar_intent() -> None:
     intent = IntentDetector().detect(
         IncomingMessage(user_id=USER_ID, chat_id=CHAT_ID, text=BOOKING_REQUEST)
+    )
+
+    assert intent is Intent.CREATE_EVENT
+
+
+def test_agenda_phrases_are_detected_as_a_calendar_intent() -> None:
+    intent = IntentDetector().detect(
+        IncomingMessage(user_id=USER_ID, chat_id=CHAT_ID, text="Do I have meetings tomorrow?")
     )
 
     assert intent is Intent.CREATE_EVENT

@@ -19,3 +19,18 @@ def test_detect_chat_intent() -> None:
     detector = IntentDetector()
     message = IncomingMessage(user_id=1, chat_id=1, text="Hello, how does gravity work?")
     assert detector.detect(message) == Intent.CHAT
+
+
+def test_detect_calendar_intent_for_agenda_queries() -> None:
+    detector = IntentDetector()
+    phrases = (
+        "Do I have meetings tomorrow?",
+        "What's on my agenda tomorrow?",
+        "Any upcoming appointments this week?",
+        "Show my schedule for Friday",
+        "could you show me the nearest empty slots to book new meeting",
+        "am I free tomorrow afternoon?",
+    )
+    for text in phrases:
+        message = IncomingMessage(user_id=1, chat_id=1, text=text)
+        assert detector.detect(message) == Intent.CREATE_EVENT, text
