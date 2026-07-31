@@ -54,7 +54,8 @@ The current structure includes placeholders for future domains:
 - [x] **Core AI Routing:** OpenAI/Groq integration.
 - [x] **Intent Dispatch Registry:** `IntentHandler` protocol + registry, replacing branch-based routing.
 - [x] **CalendarHandler:** Free/busy checks and event creation via the Google Calendar API, gated behind inline-keyboard approval.
-- [ ] **CalendarHandler (remaining):** Listing and cancelling existing events, and rescheduling a confirmed event.
+- [x] **CalendarHandler:** Listing existing events and cancelling/deleting by title (HITL confirm).
+- [ ] **CalendarHandler (remaining):** Rescheduling a confirmed event.
 - [ ] **MemoryService:** Storing user context, preferences, and long-term facts.
 - [ ] **TaskHandler:** To-do list management.
 - [ ] **ExpenseHandler:** Parsing text/voice to log financial transactions.

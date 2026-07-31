@@ -57,6 +57,7 @@ class _RawExtraction(BaseModel):
     start: str | None = None
     end: str | None = None
     description: str | None = None
+    delete_all: bool | None = None
     clarification: str | None = None
 
 
@@ -126,6 +127,8 @@ class AICalendarRequestParser:
             return self._build_list_request(extraction, tzinfo)
         if action is CalendarAction.FIND_SLOTS:
             return self._build_find_slots_request(extraction, tzinfo, context)
+        if action is CalendarAction.DELETE_EVENT:
+            return self._build_delete_request(extraction, tzinfo, context)
         return _unsupported(extraction.clarification)
 
     def _build_create_request(
@@ -208,6 +211,37 @@ class AICalendarRequestParser:
 
         return ParsedCalendarRequest(action=CalendarAction.FIND_SLOTS, window=window)
 
+    def _build_delete_request(
+        self,
+        extraction: _RawExtraction,
+        tzinfo: ZoneInfo,
+        context: RequestContext,
+    ) -> ParsedCalendarRequest:
+        summary = (extraction.summary or "").strip()
+        delete_all = bool(extraction.delete_all) or _looks_like_bulk_delete(summary)
+        if delete_all and _is_pronoun_or_bulk_label(summary):
+            summary = ""
+
+        if not summary and not delete_all:
+            # Pronoun follow-ups ("remove it") are handled via agenda memory.
+            if _is_pronoun_or_bulk_label((extraction.summary or "").strip()):
+                return ParsedCalendarRequest(
+                    action=CalendarAction.DELETE_EVENT,
+                    query="it",
+                    window=_optional_anchored_window(extraction, tzinfo, context, self._default_duration),
+                    delete_all=False,
+                )
+            logger.info("calendar_parser_incomplete_delete_request")
+            return _unsupported(extraction.clarification)
+
+        window = _optional_anchored_window(extraction, tzinfo, context, self._default_duration)
+        return ParsedCalendarRequest(
+            action=CalendarAction.DELETE_EVENT,
+            query=_truncate(summary, EVENT_SUMMARY_MAX_LENGTH) if summary else None,
+            window=window,
+            delete_all=delete_all,
+        )
+
     def _build_window(self, extraction: _RawExtraction, tzinfo: ZoneInfo) -> TimeWindow:
         start = _parse_datetime(extraction.start, tzinfo)
         end = _parse_datetime(extraction.end, tzinfo) if extraction.end else None
@@ -261,6 +295,94 @@ def _unsupported(clarification: str | None) -> ParsedCalendarRequest:
     return ParsedCalendarRequest(
         action=CalendarAction.UNSUPPORTED,
         clarification=_truncate(question, EVENT_DESCRIPTION_MAX_LENGTH),
+    )
+
+
+def _optional_anchored_window(
+    extraction: _RawExtraction,
+    tzinfo: ZoneInfo,
+    context: RequestContext,
+    default_duration: timedelta,
+) -> TimeWindow | None:
+    if not extraction.start:
+        return None
+
+    start = _reanchor_datetime(_parse_datetime(extraction.start, tzinfo), context)
+    end = (
+        _reanchor_datetime(_parse_datetime(extraction.end, tzinfo), context)
+        if extraction.end
+        else None
+    )
+    if end is None or end <= start:
+        end = start.replace(hour=23, minute=59, second=0, microsecond=0)
+        if end <= start:
+            end = start + default_duration
+
+    try:
+        return TimeWindow(start=start, end=end)
+    except ValidationError as exc:
+        raise EventParsingError("Extracted delete search window is invalid") from exc
+
+
+def _reanchor_datetime(value: datetime, context: RequestContext) -> datetime:
+    """Correct hallucinated years (e.g. 2021) using the session clock."""
+    now = context.current_datetime
+    if value.tzinfo is not None and now.tzinfo is not None:
+        now = now.astimezone(value.tzinfo)
+
+    if abs(value.year - now.year) <= 1:
+        return value
+
+    try:
+        candidate = value.replace(year=now.year)
+    except ValueError:
+        candidate = value.replace(year=now.year, day=28)
+
+    if candidate < now - timedelta(days=1):
+        try:
+            candidate = candidate.replace(year=now.year + 1)
+        except ValueError:
+            candidate = candidate.replace(year=now.year + 1, day=28)
+    logger.info(
+        "calendar_parser_reanchored_datetime from=%s to=%s",
+        value.isoformat(timespec="seconds"),
+        candidate.isoformat(timespec="seconds"),
+    )
+    return candidate
+
+
+_PRONOUN_OR_BULK = frozenset(
+    {
+        "it",
+        "this",
+        "that",
+        "them",
+        "these",
+        "all",
+        "everything",
+        "this event",
+        "that event",
+        "the event",
+        "this meeting",
+        "that meeting",
+        "the meeting",
+        "all events",
+        "all meetings",
+        "them all",
+        "these events",
+        "these meetings",
+    }
+)
+
+
+def _is_pronoun_or_bulk_label(value: str) -> bool:
+    return value.casefold() in _PRONOUN_OR_BULK
+
+
+def _looks_like_bulk_delete(value: str) -> bool:
+    text = value.casefold()
+    return text in {"all", "everything", "them all", "all events", "all meetings"} or text.endswith(
+        " all"
     )
 
 

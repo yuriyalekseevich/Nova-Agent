@@ -7,3 +7,5 @@ class Intent(StrEnum):
     CREATE_EXPENSE = "create_expense"
     CREATE_TASK = "create_task"
     CREATE_EVENT = "create_event"
+    CAPTURE = "capture"
+    MANAGE_NOTES = "manage_notes"

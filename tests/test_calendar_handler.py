@@ -28,6 +28,8 @@ from nova_agent.models.calendar import (
 from nova_agent.models.callback import CallbackAction, parse_callback_data
 from nova_agent.models.context import RequestContext
 from nova_agent.models.message import IncomingMessage
+from nova_agent.services.calendar.agenda_memory import LastAgendaStore
+from nova_agent.services.calendar.deletion_state import PendingDeletionStore
 from nova_agent.services.calendar.handlers import CalendarHandler
 from nova_agent.services.calendar.state import PendingEventStore
 
@@ -73,8 +75,10 @@ class _StubCalendarService:
         self._slots = slots
         self.availability_calls: list[tuple[datetime, datetime]] = []
         self.list_events_calls: list[tuple[datetime, datetime]] = []
+        self.find_events_calls: list[tuple[datetime, datetime, str | None]] = []
         self.available_slots_calls: list[tuple[datetime, int, bool]] = []
         self.created_events: list[dict[str, Any]] = []
+        self.deleted_event_ids: list[str] = []
 
     async def check_availability(self, start_time: datetime, end_time: datetime) -> bool:
         self.availability_calls.append((start_time, end_time))
@@ -91,6 +95,29 @@ class _StubCalendarService:
         if self._error is not None:
             raise self._error
         return list(self._events)
+
+    async def find_events(
+        self,
+        start_time: datetime,
+        end_time: datetime,
+        query: str | None = None,
+    ) -> list[dict[str, Any]]:
+        self.find_events_calls.append((start_time, end_time, query))
+        if self._error is not None:
+            raise self._error
+        if not query:
+            return list(self._events)
+        needle = query.casefold()
+        return [
+            event
+            for event in self._events
+            if needle in str(event.get("summary") or "").casefold()
+        ]
+
+    async def delete_event(self, event_id: str) -> None:
+        self.deleted_event_ids.append(event_id)
+        if self._error is not None:
+            raise self._error
 
     async def find_next_available_slot(
         self,
@@ -176,6 +203,8 @@ def _build_handler(
         parser=_StubParser(request or _create_request(), parse_error),
         calendar_service=calendar_service,
         pending_events=store,
+        pending_deletions=PendingDeletionStore(),
+        agenda_memory=LastAgendaStore(),
     )
     return handler, calendar_service, store
 
@@ -296,6 +325,7 @@ async def test_agenda_event_times_in_utc_are_shown_in_the_users_timezone() -> No
     )
     events = [
         {
+            "id": "evt-standup",
             "summary": "Standup",
             "start": {"dateTime": "2026-07-31T07:00:00Z"},
             "end": {"dateTime": "2026-07-31T08:00:00Z"},
@@ -307,6 +337,7 @@ async def test_agenda_event_times_in_utc_are_shown_in_the_users_timezone() -> No
 
     assert "• 10:00 - 11:00 | Standup" in response.text
     assert "07:00" not in response.text
+    assert len(response.buttons) == 2
 
 
 @pytest.mark.asyncio
@@ -423,11 +454,13 @@ async def test_an_agenda_with_events_is_rendered_as_a_markdown_list() -> None:
     )
     events = [
         {
+            "id": "evt-standup",
             "summary": "Standup",
             "start": {"dateTime": "2026-07-31T10:00:00+03:00"},
             "end": {"dateTime": "2026-07-31T11:00:00+03:00"},
         },
         {
+            "id": "evt-offsite",
             "summary": "Offsite",
             "start": {"date": "2026-07-31"},
             "end": {"date": "2026-08-01"},
@@ -440,7 +473,8 @@ async def test_an_agenda_with_events_is_rendered_as_a_markdown_list() -> None:
     assert CALENDAR_AGENDA_HEADER in response.text
     assert "• 10:00 - 11:00 | Standup" in response.text
     assert "• All day | Offsite" in response.text
-    assert response.buttons == ()
+    assert "Tap 🗑️" in response.text
+    assert len(response.buttons) >= 3
 
 
 @pytest.mark.asyncio
@@ -519,3 +553,121 @@ async def test_a_parsing_failure_asks_the_user_to_rephrase() -> None:
     assert response.text == CALENDAR_REQUEST_UNCLEAR_MESSAGE
     assert calendar_service.availability_calls == []
     assert store.pending_count == 0
+
+
+@pytest.mark.asyncio
+async def test_delete_by_title_offers_confirmation_without_deleting() -> None:
+    from nova_agent.config.constants import CALENDAR_DELETE_CONFIRM_BUTTON_LABEL
+    from nova_agent.models.callback import CallbackAction, parse_callback_data
+
+    request = ParsedCalendarRequest(
+        action=CalendarAction.DELETE_EVENT,
+        query="Danylo's Birthday",
+    )
+    events = [
+        {
+            "id": "evt-danylo",
+            "summary": "Danylo's Birthday",
+            "start": {"dateTime": "2026-10-16T00:00:00+03:00"},
+            "end": {"dateTime": "2026-10-16T01:00:00+03:00"},
+        }
+    ]
+    handler, calendar_service, _ = _build_handler(request, events=events)
+
+    response = await _handle(handler, "delete Danylo's Birthday from calendar")
+
+    assert "Danylo's Birthday" in response.text
+    assert "Delete this from your calendar?" in response.text
+    assert calendar_service.deleted_event_ids == []
+    assert len(response.buttons) == 2
+    assert response.buttons[0].label == CALENDAR_DELETE_CONFIRM_BUTTON_LABEL
+    confirm = parse_callback_data(USER_ID, CHAT_ID, response.buttons[0].callback_data)
+    assert confirm.action is CallbackAction.CALENDAR_DELETE_CONFIRM
+
+
+@pytest.mark.asyncio
+async def test_delete_not_found_explains_clearly() -> None:
+    from nova_agent.config.constants import CALENDAR_DELETE_NOT_FOUND_MESSAGE
+
+    request = ParsedCalendarRequest(
+        action=CalendarAction.DELETE_EVENT,
+        query="Danylo's Birthday",
+    )
+    handler, _, _ = _build_handler(request, events=[])
+
+    response = await _handle(handler, "delete Danylo's Birthday")
+
+    assert response.text == CALENDAR_DELETE_NOT_FOUND_MESSAGE
+    assert response.buttons == ()
+
+
+@pytest.mark.asyncio
+async def test_delete_ignores_hallucinated_past_year_and_finds_by_title() -> None:
+    request = ParsedCalendarRequest(
+        action=CalendarAction.DELETE_EVENT,
+        query="Meeting with SARA",
+        window=TimeWindow(
+            start=datetime(2021, 8, 1, 12, 0, tzinfo=KYIV),
+            end=datetime(2021, 8, 1, 13, 0, tzinfo=KYIV),
+        ),
+    )
+    events = [
+        {
+            "id": "evt-sara",
+            "summary": "Meeting with SARA",
+            "start": {"dateTime": "2026-08-01T12:00:00+03:00"},
+            "end": {"dateTime": "2026-08-01T13:00:00+03:00"},
+        }
+    ]
+    handler, calendar_service, _ = _build_handler(request, events=events)
+
+    response = await _handle(handler, "delete Meeting with SARA")
+
+    assert "Meeting with SARA" in response.text
+    assert "Delete this from your calendar?" in response.text
+    assert calendar_service.deleted_event_ids == []
+    assert calendar_service.find_events_calls
+    # Wide search, not the hallucinated 2021 window.
+    searched_start, searched_end, queried = calendar_service.find_events_calls[0]
+    assert queried == "Meeting with SARA"
+    assert searched_start.year == 2026
+    assert searched_start.month >= 7
+    assert searched_end > searched_start
+    assert not (searched_start.year == 2021 and searched_end.year == 2021)
+
+
+@pytest.mark.asyncio
+async def test_remove_it_uses_last_agenda_context() -> None:
+    day_start = datetime(2026, 8, 1, 0, 0, tzinfo=KYIV)
+    day_end = datetime(2026, 8, 1, 23, 59, tzinfo=KYIV)
+    list_request = ParsedCalendarRequest(
+        action=CalendarAction.LIST_EVENTS,
+        window=TimeWindow(start=day_start, end=day_end),
+    )
+    events = [
+        {
+            "id": "evt-sara",
+            "summary": "Meeting with SARA",
+            "start": {"dateTime": "2026-08-01T12:00:00+03:00"},
+            "end": {"dateTime": "2026-08-01T13:00:00+03:00"},
+        }
+    ]
+    handler, calendar_service, _ = _build_handler(list_request, events=events)
+    await _handle(handler, "meetings tomorrow")
+
+    delete_handler = CalendarHandler(
+        parser=_StubParser(
+            ParsedCalendarRequest(action=CalendarAction.DELETE_EVENT, query="it")
+        ),
+        calendar_service=calendar_service,
+        pending_events=PendingEventStore(),
+        pending_deletions=PendingDeletionStore(),
+        agenda_memory=handler._agenda_memory,
+    )
+    response = await delete_handler.handle(
+        message=IncomingMessage(user_id=USER_ID, chat_id=CHAT_ID, text="remove it"),
+        context=_build_context(),
+    )
+
+    assert "Meeting with SARA" in response.text
+    assert "Delete this from your calendar?" in response.text

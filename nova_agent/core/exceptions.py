@@ -18,6 +18,10 @@ class EventParsingError(NovaAgentError):
     """Raised when a model reply cannot be turned into a calendar request."""
 
 
+class CaptureParsingError(NovaAgentError):
+    """Raised when a model reply cannot be turned into a capture draft."""
+
+
 class CalendarError(NovaAgentError):
     """Base error for the calendar integration."""
 

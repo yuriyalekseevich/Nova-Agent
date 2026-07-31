@@ -256,6 +256,65 @@ async def test_an_unknown_action_degrades_to_a_question() -> None:
 
 
 @pytest.mark.asyncio
+async def test_delete_event_extracts_title_and_optional_day_window() -> None:
+    request, _ = await _parse(
+        _reply(
+            action="delete_event",
+            summary="Danylo's Birthday",
+            start="2026-10-16T00:00:00+03:00",
+            end="2026-10-16T23:59:00+03:00",
+        )
+    )
+
+    assert request.action is CalendarAction.DELETE_EVENT
+    assert request.query == "Danylo's Birthday"
+    assert request.window is not None
+    assert request.window.start.day == 16
+    assert request.window.start.month == 10
+
+
+@pytest.mark.asyncio
+async def test_delete_event_without_date_omits_window() -> None:
+    request, _ = await _parse(
+        _reply(action="delete_event", summary="Danylo's Birthday")
+    )
+
+    assert request.action is CalendarAction.DELETE_EVENT
+    assert request.query == "Danylo's Birthday"
+    assert request.window is None
+
+
+@pytest.mark.asyncio
+async def test_delete_event_reanchors_hallucinated_year() -> None:
+    request, _ = await _parse(
+        _reply(
+            action="delete_event",
+            summary="Meeting with SARA",
+            start="2021-08-01T12:00:00+02:00",
+            end="2021-08-01T13:00:00+02:00",
+        )
+    )
+
+    assert request.action is CalendarAction.DELETE_EVENT
+    assert request.window is not None
+    assert request.window.start.year == 2026
+    assert request.window.start.month == 8
+    assert request.window.start.day == 1
+
+
+@pytest.mark.asyncio
+async def test_delete_all_flag_allows_missing_summary() -> None:
+    request, _ = await _parse(
+        '{"action": "delete_event", "summary": null, "delete_all": true, '
+        '"start": "2026-08-01T00:00:00+03:00", "end": "2026-08-01T23:59:00+03:00"}'
+    )
+
+    assert request.action is CalendarAction.DELETE_EVENT
+    assert request.delete_all is True
+    assert request.query is None
+
+
+@pytest.mark.asyncio
 async def test_an_action_is_matched_case_insensitively() -> None:
     request, _ = await _parse(
         _reply(action="  CREATE_EVENT ", summary="Sync", start="2026-07-31T15:00:00")

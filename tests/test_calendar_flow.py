@@ -19,6 +19,8 @@ from nova_agent.models.context import RequestContext
 from nova_agent.models.intent import Intent
 from nova_agent.models.message import IncomingMessage
 from nova_agent.models.response import AgentResponse
+from nova_agent.services.calendar.agenda_memory import LastAgendaStore
+from nova_agent.services.calendar.deletion_state import PendingDeletionStore
 from nova_agent.services.calendar.handlers import CalendarCallbackHandler, CalendarHandler
 from nova_agent.services.calendar.parser import AICalendarRequestParser
 from nova_agent.services.calendar.service import GoogleCalendarService
@@ -79,6 +81,7 @@ class _FakeEvents:
     def __init__(self) -> None:
         self.inserted: list[dict[str, Any]] = []
         self.listed: list[dict[str, Any]] = []
+        self.deleted: list[str] = []
 
     def insert(self, *, calendarId: str, body: dict[str, Any]) -> _FakeRequest:  # noqa: N803
         _ = calendarId
@@ -93,6 +96,8 @@ class _FakeEvents:
         timeMax: str,  # noqa: N803
         singleEvents: bool = True,  # noqa: N803
         orderBy: str = "startTime",  # noqa: N803
+        q: str | None = None,
+        maxResults: int = 50,  # noqa: N803
     ) -> _FakeRequest:
         self.listed.append(
             {
@@ -101,9 +106,16 @@ class _FakeEvents:
                 "timeMax": timeMax,
                 "singleEvents": singleEvents,
                 "orderBy": orderBy,
+                "q": q,
+                "maxResults": maxResults,
             }
         )
         return _FakeRequest({"items": []})
+
+    def delete(self, *, calendarId: str, eventId: str) -> _FakeRequest:  # noqa: N803
+        _ = calendarId
+        self.deleted.append(eventId)
+        return _FakeRequest({})
 
 
 class _FakeCalendarApiClient:
@@ -135,12 +147,16 @@ def _build_stack(
         client_factory=lambda: client,
     )
     pending_events = PendingEventStore()
+    pending_deletions = PendingDeletionStore()
+    agenda_memory = LastAgendaStore()
     context_service = ContextService(timezone_name="Europe/Kyiv")
 
     calendar_handler = CalendarHandler(
         parser=AICalendarRequestParser(provider=_StubStructuredProvider()),
         calendar_service=calendar_service,
         pending_events=pending_events,
+        pending_deletions=pending_deletions,
+        agenda_memory=agenda_memory,
     )
     chat_handler = _StubChatHandler()
     handlers: dict[Intent, IntentHandler] = {
@@ -156,6 +172,8 @@ def _build_stack(
     callback_handler = CalendarCallbackHandler(
         calendar_service=calendar_service,
         pending_events=pending_events,
+        pending_deletions=pending_deletions,
+        agenda_memory=agenda_memory,
     )
     callback_router = CallbackRouterService(
         context_service=context_service,
@@ -166,6 +184,10 @@ def _build_stack(
                 CallbackAction.CALENDAR_FIND_ALTERNATIVES: callback_handler,
                 CallbackAction.CALENDAR_SELECT_ALT: callback_handler,
                 CallbackAction.CALENDAR_DECLINE: callback_handler,
+                CallbackAction.CALENDAR_DELETE_CONFIRM: callback_handler,
+                CallbackAction.CALENDAR_DELETE_DECLINE: callback_handler,
+                CallbackAction.CALENDAR_DELETE_SELECT: callback_handler,
+                CallbackAction.CALENDAR_DELETE_ALL: callback_handler,
             }
         ),
     )

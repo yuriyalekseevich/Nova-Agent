@@ -7,18 +7,26 @@ from nova_agent.core.exceptions import ConfigurationError
 from nova_agent.core.logging import configure_logging
 from nova_agent.models.callback import CallbackAction
 from nova_agent.models.intent import Intent
+from nova_agent.services.calendar.agenda_memory import LastAgendaStore
+from nova_agent.services.calendar.deletion_state import PendingDeletionStore
 from nova_agent.services.calendar.handlers import CalendarCallbackHandler, CalendarHandler
 from nova_agent.services.calendar.parser import AICalendarRequestParser
 from nova_agent.services.calendar.service import GoogleCalendarService
 from nova_agent.services.calendar.state import PendingEventStore
 from nova_agent.services.callback_router import CallbackRouterService
 from nova_agent.services.callbacks.registry import CallbackHandlerRegistry
+from nova_agent.services.capture.handlers import CaptureCallbackHandler, CaptureHandler
+from nova_agent.services.capture.parser import AICaptureRequestParser
+from nova_agent.services.capture.state import PendingCaptureStore
 from nova_agent.services.context_service import ContextService
 from nova_agent.services.handlers.chat_handler import ChatHandler
 from nova_agent.services.handlers.expense_handler import ExpenseHandler
 from nova_agent.services.handlers.greeting_handler import GreetingHandler
 from nova_agent.services.handlers.registry import IntentHandlerRegistry
-from nova_agent.services.handlers.task_handler import TaskHandler
+from nova_agent.services.notes.apple_notes import AppleNotesService
+from nova_agent.services.notes.handlers import NotesCallbackHandler, NotesHandler
+from nova_agent.services.notes.state import PendingNoteDeletionStore
+from nova_agent.services.tasks.google_tasks import GoogleTasksService
 from nova_agent.stt.providers.groq_stt_provider import GroqSttProvider
 from nova_agent.stt.service import SttService
 from nova_agent.services.intent_detector import IntentDetector
@@ -46,7 +54,8 @@ def create_and_run_app() -> None:
     ai_service = AIService(provider=provider)
     stt_service = SttService(provider=stt_provider)
     context_service = ContextService(timezone_name=settings.default_timezone)
-    intent_detector = IntentDetector()
+    agenda_memory = LastAgendaStore(ttl_seconds=settings.calendar_confirmation_ttl_seconds)
+    intent_detector = IntentDetector(has_calendar_context=agenda_memory.has_context)
 
     calendar_service = GoogleCalendarService(
         credentials_path=settings.google_credentials_path,
@@ -61,10 +70,32 @@ def create_and_run_app() -> None:
             calendar_service.credentials_path,
         )
     pending_events = PendingEventStore(ttl_seconds=settings.calendar_confirmation_ttl_seconds)
+    pending_deletions = PendingDeletionStore(
+        ttl_seconds=settings.calendar_confirmation_ttl_seconds
+    )
     calendar_handler = CalendarHandler(
         parser=AICalendarRequestParser(provider=provider),
         calendar_service=calendar_service,
         pending_events=pending_events,
+        pending_deletions=pending_deletions,
+        agenda_memory=agenda_memory,
+    )
+
+    pending_captures = PendingCaptureStore(
+        ttl_seconds=settings.calendar_confirmation_ttl_seconds
+    )
+    capture_handler = CaptureHandler(
+        parser=AICaptureRequestParser(provider=provider),
+        pending_captures=pending_captures,
+    )
+
+    notes_service = AppleNotesService()
+    pending_note_deletions = PendingNoteDeletionStore(
+        ttl_seconds=settings.calendar_confirmation_ttl_seconds
+    )
+    notes_handler = NotesHandler(
+        notes_service=notes_service,
+        pending_deletions=pending_note_deletions,
     )
 
     chat_handler = ChatHandler(ai_service=ai_service)
@@ -74,7 +105,10 @@ def create_and_run_app() -> None:
             Intent.GREETING: GreetingHandler(),
             Intent.CREATE_EVENT: calendar_handler,
             Intent.CREATE_EXPENSE: ExpenseHandler(),
-            Intent.CREATE_TASK: TaskHandler(),
+            # CREATE_TASK kept for compatibility; real saves go through Capture triage.
+            Intent.CREATE_TASK: capture_handler,
+            Intent.CAPTURE: capture_handler,
+            Intent.MANAGE_NOTES: notes_handler,
         },
         fallback_handler=chat_handler,
     )
@@ -86,6 +120,23 @@ def create_and_run_app() -> None:
     calendar_callback_handler = CalendarCallbackHandler(
         calendar_service=calendar_service,
         pending_events=pending_events,
+        pending_deletions=pending_deletions,
+        agenda_memory=agenda_memory,
+    )
+    tasks_service = GoogleTasksService(
+        credentials_path=settings.google_credentials_path,
+        delegated_user=settings.google_tasks_user_email,
+        timeout_seconds=settings.calendar_timeout_seconds,
+    )
+    capture_callback_handler = CaptureCallbackHandler(
+        pending_captures=pending_captures,
+        notes_service=notes_service,
+        tasks_service=tasks_service,
+        calendar_service=calendar_service,
+    )
+    notes_callback_handler = NotesCallbackHandler(
+        notes_service=notes_service,
+        pending_deletions=pending_note_deletions,
     )
     callback_registry = CallbackHandlerRegistry(
         handlers={
@@ -94,6 +145,17 @@ def create_and_run_app() -> None:
             CallbackAction.CALENDAR_FIND_ALTERNATIVES: calendar_callback_handler,
             CallbackAction.CALENDAR_SELECT_ALT: calendar_callback_handler,
             CallbackAction.CALENDAR_DECLINE: calendar_callback_handler,
+            CallbackAction.CALENDAR_DELETE_CONFIRM: calendar_callback_handler,
+            CallbackAction.CALENDAR_DELETE_DECLINE: calendar_callback_handler,
+            CallbackAction.CALENDAR_DELETE_SELECT: calendar_callback_handler,
+            CallbackAction.CALENDAR_DELETE_ALL: calendar_callback_handler,
+            CallbackAction.CAPTURE_SAVE_NOTE: capture_callback_handler,
+            CallbackAction.CAPTURE_SAVE_TASK: capture_callback_handler,
+            CallbackAction.CAPTURE_SAVE_EVENT: capture_callback_handler,
+            CallbackAction.NOTE_DELETE_CONFIRM: notes_callback_handler,
+            CallbackAction.NOTE_DELETE_DECLINE: notes_callback_handler,
+            CallbackAction.NOTE_DELETE_SELECT: notes_callback_handler,
+            CallbackAction.NOTE_DELETE_ALL: notes_callback_handler,
         }
     )
     logger.info(

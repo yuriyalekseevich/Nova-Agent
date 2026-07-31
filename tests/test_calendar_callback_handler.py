@@ -21,8 +21,10 @@ from nova_agent.core.exceptions import CalendarUnavailableError
 from nova_agent.models.calendar import EventDraft, TimeWindow
 from nova_agent.models.callback import CallbackAction, IncomingCallback, parse_callback_data
 from nova_agent.models.context import RequestContext
+from nova_agent.services.calendar.deletion_state import PendingDeletionStore
 from nova_agent.services.calendar.handlers import CalendarCallbackHandler
 from nova_agent.services.calendar.state import PendingEventStore
+from nova_agent.models.calendar import CalendarEventMatch
 
 KYIV = ZoneInfo("Europe/Kyiv")
 START = datetime(2026, 7, 31, 15, 0, tzinfo=KYIV)
@@ -46,6 +48,7 @@ class _StubCalendarService:
         self._slots = slots
         self._slots_error = slots_error
         self.created_events: list[dict[str, Any]] = []
+        self.deleted_event_ids: list[str] = []
         self.available_slots_calls: list[tuple[datetime, int]] = []
 
     async def check_availability(self, start_time: datetime, end_time: datetime) -> bool:
@@ -59,6 +62,20 @@ class _StubCalendarService:
     ) -> list[dict[str, Any]]:
         _ = (start_time, end_time)
         return []
+
+    async def find_events(
+        self,
+        start_time: datetime,
+        end_time: datetime,
+        query: str | None = None,
+    ) -> list[dict[str, Any]]:
+        _ = (start_time, end_time, query)
+        return []
+
+    async def delete_event(self, event_id: str) -> None:
+        self.deleted_event_ids.append(event_id)
+        if self._error is not None:
+            raise self._error
 
     async def find_next_available_slot(
         self,
@@ -145,7 +162,11 @@ def _build_handler(
         chat_id=CHAT_ID,
         alternative_slots=alternative_slots,
     )
-    handler = CalendarCallbackHandler(calendar_service=calendar_service, pending_events=store)
+    handler = CalendarCallbackHandler(
+        calendar_service=calendar_service,
+        pending_events=store,
+        pending_deletions=PendingDeletionStore(),
+    )
     return handler, calendar_service, store, pending.token
 
 
@@ -401,3 +422,74 @@ async def test_selecting_a_missing_alternative_fails_cleanly() -> None:
     assert response.text == CALENDAR_EVENT_CREATE_FAILED_MESSAGE
     assert calendar_service.created_events == []
     assert store.pending_count == 0
+
+
+@pytest.mark.asyncio
+async def test_confirming_delete_removes_the_event() -> None:
+    from nova_agent.config.constants import CALENDAR_EVENT_DELETED_MESSAGE
+
+    calendar_service = _StubCalendarService()
+    deletions = PendingDeletionStore()
+    pending = deletions.reserve(
+        query="Danylo's Birthday",
+        matches=[
+            CalendarEventMatch(
+                event_id="evt-danylo",
+                summary="Danylo's Birthday",
+                start=START,
+                end=END,
+            )
+        ],
+        user_id=USER_ID,
+        chat_id=CHAT_ID,
+        selected_index=0,
+    )
+    handler = CalendarCallbackHandler(
+        calendar_service=calendar_service,
+        pending_events=PendingEventStore(),
+        pending_deletions=deletions,
+    )
+
+    response = await handler.handle(
+        callback=_callback(CallbackAction.CALENDAR_DELETE_CONFIRM, pending.token),
+        context=_build_context(),
+    )
+
+    assert response.text == CALENDAR_EVENT_DELETED_MESSAGE.format(summary="Danylo's Birthday")
+    assert calendar_service.deleted_event_ids == ["evt-danylo"]
+    assert deletions.pending_count == 0
+
+
+@pytest.mark.asyncio
+async def test_keeping_an_event_does_not_delete_it() -> None:
+    from nova_agent.config.constants import CALENDAR_DELETE_DECLINED_MESSAGE
+
+    calendar_service = _StubCalendarService()
+    deletions = PendingDeletionStore()
+    pending = deletions.reserve(
+        query="Danylo's Birthday",
+        matches=[
+            CalendarEventMatch(
+                event_id="evt-danylo",
+                summary="Danylo's Birthday",
+                start=START,
+                end=END,
+            )
+        ],
+        user_id=USER_ID,
+        chat_id=CHAT_ID,
+        selected_index=0,
+    )
+    handler = CalendarCallbackHandler(
+        calendar_service=calendar_service,
+        pending_events=PendingEventStore(),
+        pending_deletions=deletions,
+    )
+
+    response = await handler.handle(
+        callback=_callback(CallbackAction.CALENDAR_DELETE_DECLINE, pending.token),
+        context=_build_context(),
+    )
+
+    assert response.text == CALENDAR_DELETE_DECLINED_MESSAGE
+    assert calendar_service.deleted_event_ids == []

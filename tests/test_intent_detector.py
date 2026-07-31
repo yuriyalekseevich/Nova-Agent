@@ -34,3 +34,94 @@ def test_detect_calendar_intent_for_agenda_queries() -> None:
     for text in phrases:
         message = IncomingMessage(user_id=1, chat_id=1, text=text)
         assert detector.detect(message) == Intent.CREATE_EVENT, text
+
+
+def test_detect_capture_intent_for_remember_phrases() -> None:
+    detector = IntentDetector()
+    phrases = (
+        "remember Ann's birthday Jan 31",
+        "save this: project kickoff notes",
+        "note that I prefer oat milk",
+        "note this password hint",
+        "don't forget the dry cleaning",
+        "dont forget dentist next week",
+    )
+    for text in phrases:
+        message = IncomingMessage(user_id=1, chat_id=1, text=text)
+        assert detector.detect(message) == Intent.CAPTURE, text
+
+
+def test_task_and_reminder_phrases_route_to_capture() -> None:
+    detector = IntentDetector()
+    phrases = (
+        "remind me to call Ann",
+        "lets add task - on monday we should be at hospital at 8 am",
+        "i need a reminder to buy flowers for wife",
+        "create reminder for me",
+        "add new note to buy flowers for wife",
+        "create a note about dry cleaning",
+        "add a todo: buy milk",
+    )
+    for text in phrases:
+        message = IncomingMessage(user_id=1, chat_id=1, text=text)
+        assert detector.detect(message) == Intent.CAPTURE, text
+
+
+def test_detect_calendar_intent_for_delete_by_title() -> None:
+    detector = IntentDetector()
+    phrases = (
+        "delete Danylo's Birthday from calendar",
+        "we need to remove Danylo's birthday from calendar",
+        "cancel my meeting tomorrow",
+        "I cannot go — cancel standup meeting",
+        "remove the wrong birthday event",
+    )
+    for text in phrases:
+        message = IncomingMessage(user_id=1, chat_id=1, text=text)
+        assert detector.detect(message) == Intent.CREATE_EVENT, text
+
+
+def test_agenda_followups_route_to_calendar_when_context_exists() -> None:
+    detector = IntentDetector(has_calendar_context=lambda user_id, chat_id: True)
+    for text in ("remove it", "delete this", "cancel them all", "move it 1 hour later"):
+        message = IncomingMessage(user_id=1, chat_id=1, text=text)
+        assert detector.detect(message) == Intent.CREATE_EVENT, text
+
+
+def test_agenda_followups_stay_chat_without_context() -> None:
+    detector = IntentDetector(has_calendar_context=lambda user_id, chat_id: False)
+    message = IncomingMessage(user_id=1, chat_id=1, text="remove it")
+    assert detector.detect(message) == Intent.CHAT
+
+
+def test_detect_manage_notes_intent() -> None:
+    detector = IntentDetector()
+    phrases = (
+        "do i have notes about atomic habits book?",
+        "show my notes about Atomic Habits",
+        "if you see any notes about atomic habits - remove them",
+        "remove notes about atomic habits",
+    )
+    for text in phrases:
+        message = IncomingMessage(user_id=1, chat_id=1, text=text)
+        assert detector.detect(message) == Intent.MANAGE_NOTES, text
+
+
+def test_note_that_still_routes_to_capture_not_manage_notes() -> None:
+    detector = IntentDetector()
+    message = IncomingMessage(
+        user_id=1,
+        chat_id=1,
+        text="note that from Monday I should start reading Atomic Habits",
+    )
+    assert detector.detect(message) == Intent.CAPTURE
+
+
+def test_add_note_create_does_not_route_to_manage_notes() -> None:
+    detector = IntentDetector()
+    message = IncomingMessage(
+        user_id=1,
+        chat_id=1,
+        text="add new note to buy flowers for wife",
+    )
+    assert detector.detect(message) == Intent.CAPTURE

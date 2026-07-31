@@ -18,6 +18,19 @@ class ResponseButton(BaseModel):
 
 
 class AgentResponse(BaseModel):
-    text: str
+    """A handler's reply. Transports decide how to render it.
+
+    ``toast`` / ``show_alert`` map to Telegram's ``answerCallbackQuery`` so a
+    callback can surface a popup without rewriting the chat message. When
+    ``update_message`` is false the transport acknowledges the press (optionally
+    with a toast) and leaves the original card untouched — used for WIP triage
+    options that must not consume their draft token.
+    """
+
+    text: str = ""
     provider: str
     buttons: tuple[ResponseButton, ...] = ()
+    buttons_per_row: int = Field(default=2, ge=1, le=8)
+    toast: str | None = None
+    show_alert: bool = False
+    update_message: bool = True

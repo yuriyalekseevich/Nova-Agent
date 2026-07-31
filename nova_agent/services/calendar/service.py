@@ -56,6 +56,19 @@ class CalendarService(Protocol):
         """Return events in ``[start_time, end_time)`` ordered by start time."""
         ...
 
+    async def find_events(
+        self,
+        start_time: datetime,
+        end_time: datetime,
+        query: str | None = None,
+    ) -> list[dict[str, Any]]:
+        """Return events in the window, optionally filtered by a free-text ``query``."""
+        ...
+
+    async def delete_event(self, event_id: str) -> None:
+        """Delete an existing event by Google Calendar event id."""
+        ...
+
     async def find_next_available_slot(
         self,
         start_time: datetime,
@@ -100,7 +113,12 @@ class EventsResource(Protocol):
         timeMax: str,  # noqa: N803
         singleEvents: bool = True,  # noqa: N803
         orderBy: str = "startTime",  # noqa: N803
+        q: str | None = None,
+        maxResults: int = 50,  # noqa: N803
     ) -> CalendarApiRequest:
+        ...
+
+    def delete(self, *, calendarId: str, eventId: str) -> CalendarApiRequest:  # noqa: N803
         ...
 
 
@@ -222,30 +240,64 @@ class GoogleCalendarService(CalendarService):
         end_time: datetime,
     ) -> list[dict[str, Any]]:
         """Fetch events ordered by start time within ``[start_time, end_time)``."""
+        return await self.find_events(start_time=start_time, end_time=end_time)
+
+    async def find_events(
+        self,
+        start_time: datetime,
+        end_time: datetime,
+        query: str | None = None,
+    ) -> list[dict[str, Any]]:
+        """Fetch events in the window, optionally narrowed by Google's free-text ``q``."""
         _validate_window(start_time, end_time)
+        normalized_query = query.strip() if query is not None else ""
         logger.info(
-            "google_calendar_events_list_started start=%s end=%s",
+            "google_calendar_events_find_started start=%s end=%s has_query=%s",
             start_time.isoformat(timespec="seconds"),
             end_time.isoformat(timespec="seconds"),
+            bool(normalized_query),
         )
 
         client = await self._get_client()
-        response = await self._execute(
-            lambda: client.events()
-            .list(
-                calendarId=self._calendar_id,
-                timeMin=start_time.isoformat(),
-                timeMax=end_time.isoformat(),
-                singleEvents=True,
-                orderBy="startTime",
-            )
-            .execute()
-        )
+        list_kwargs: dict[str, Any] = {
+            "calendarId": self._calendar_id,
+            "timeMin": start_time.isoformat(),
+            "timeMax": end_time.isoformat(),
+            "singleEvents": True,
+            "orderBy": "startTime",
+            "maxResults": 50,
+        }
+        if normalized_query:
+            list_kwargs["q"] = normalized_query
+
+        response = await self._execute(lambda: client.events().list(**list_kwargs).execute())
 
         items = response.get("items")
         events = [item for item in items if isinstance(item, dict)] if isinstance(items, list) else []
-        logger.info("google_calendar_events_list_finished count=%s", len(events))
+        if normalized_query:
+            events = _filter_events_by_summary(events, normalized_query)
+        logger.info("google_calendar_events_find_finished count=%s", len(events))
         return events
+
+    async def delete_event(self, event_id: str) -> None:
+        """Delete the event identified by ``event_id`` from the configured calendar."""
+        normalized_id = event_id.strip()
+        if not normalized_id:
+            raise ValueError("event_id must not be empty")
+
+        logger.info("google_calendar_event_delete_started")
+        client = await self._get_client()
+
+        def _call() -> dict[str, Any]:
+            result = client.events().delete(
+                calendarId=self._calendar_id,
+                eventId=normalized_id,
+            ).execute()
+            # Google often returns an empty body for successful deletes.
+            return result if isinstance(result, dict) else {}
+
+        await self._execute(_call)
+        logger.info("google_calendar_event_delete_finished")
 
     async def find_next_available_slot(
         self,
@@ -441,6 +493,17 @@ def _validate_window(start_time: datetime, end_time: datetime) -> None:
         raise ValueError("start_time and end_time must be timezone-aware")
     if end_time <= start_time:
         raise ValueError("end_time must be after start_time")
+
+
+def _filter_events_by_summary(events: Sequence[dict[str, Any]], query: str) -> list[dict[str, Any]]:
+    """Prefer title matches; Google's ``q`` also hits description/location."""
+    needle = query.casefold()
+    matched = [
+        event
+        for event in events
+        if needle in str(event.get("summary") or "").casefold()
+    ]
+    return matched if matched else list(events)
 
 
 def _parse_busy_intervals(

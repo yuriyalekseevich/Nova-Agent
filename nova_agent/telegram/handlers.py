@@ -47,7 +47,9 @@ async def on_text_message(
         logger.info("sending_telegram_reply buttons=%s", len(response.buttons))
         await update.message.reply_text(
             response.text,
-            reply_markup=build_reply_markup(response.buttons),
+            reply_markup=build_reply_markup(
+                response.buttons, buttons_per_row=response.buttons_per_row
+            ),
         )
         logger.info("telegram_reply_sent")
     except Exception:
@@ -102,7 +104,9 @@ async def on_voice_message(
         logger.info("sending_telegram_reply_from_voice buttons=%s", len(response.buttons))
         await update.message.reply_text(
             response.text,
-            reply_markup=build_reply_markup(response.buttons),
+            reply_markup=build_reply_markup(
+                response.buttons, buttons_per_row=response.buttons_per_row
+            ),
         )
         logger.info("telegram_reply_sent_from_voice")
     except Exception:
@@ -133,23 +137,40 @@ async def on_callback_query(
     )
 
     logger.info("incoming_telegram_callback_query")
+    answered = False
     try:
-        # Acknowledge before doing the work: until this lands, Telegram keeps a
-        # progress indicator on the button.
-        await query.answer()
-
         response = await telegram_service.process_callback(
             user_id=update.effective_user.id,
             chat_id=chat_id,
             callback_data=query.data,
         )
-        await _replace_message(query=query, chat_id=chat_id, bot=context.bot, response=response)
-        logger.info("telegram_callback_applied provider=%s", response.provider)
+        # Acknowledge after the handler so WIP triage can return a toast/alert
+        # instead of a blank ack. Until this lands, Telegram keeps a spinner.
+        if response.toast is not None:
+            await query.answer(text=response.toast, show_alert=response.show_alert)
+        else:
+            await query.answer()
+        answered = True
+
+        if response.update_message:
+            await _replace_message(
+                query=query, chat_id=chat_id, bot=context.bot, response=response
+            )
+        logger.info(
+            "telegram_callback_applied provider=%s update_message=%s toast=%s",
+            response.provider,
+            response.update_message,
+            response.toast is not None,
+        )
     except InvalidCallbackDataError:
         # A stale keyboard from an older process, or a payload we never issued.
         logger.warning("telegram_callback_unroutable")
+        if not answered:
+            await query.answer()
     except Exception:
         logger.exception("telegram_callback_processing_failed")
+        if not answered:
+            await query.answer()
         await _notify_callback_failure(query)
     finally:
         clear_log_context()
@@ -167,7 +188,7 @@ async def _replace_message(
     keyboard (``reply_markup`` defaults to ``None``) removes the buttons the user
     just resolved.
     """
-    markup = build_reply_markup(response.buttons)
+    markup = build_reply_markup(response.buttons, buttons_per_row=response.buttons_per_row)
 
     if query.message is None:
         # Telegram hides messages it considers inaccessible; still answer the user.

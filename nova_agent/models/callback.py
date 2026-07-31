@@ -30,6 +30,17 @@ class CallbackAction(StrEnum):
     CALENDAR_APPROVE_OVERLAP = "calendar_overlap"
     CALENDAR_FIND_ALTERNATIVES = "calendar_alts"
     CALENDAR_SELECT_ALT = "calendar_sel_alt"
+    CALENDAR_DELETE_CONFIRM = "cal_del_ok"
+    CALENDAR_DELETE_DECLINE = "cal_del_no"
+    CALENDAR_DELETE_SELECT = "cal_del_sel"
+    CALENDAR_DELETE_ALL = "cal_del_all"
+    CAPTURE_SAVE_NOTE = "cap_note"
+    CAPTURE_SAVE_TASK = "cap_task"
+    CAPTURE_SAVE_EVENT = "cap_event"
+    NOTE_DELETE_CONFIRM = "note_del_ok"
+    NOTE_DELETE_DECLINE = "note_del_no"
+    NOTE_DELETE_SELECT = "note_del_sel"
+    NOTE_DELETE_ALL = "note_del_all"
 
 
 class IncomingCallback(BaseModel):

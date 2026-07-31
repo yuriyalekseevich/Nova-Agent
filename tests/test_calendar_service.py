@@ -56,8 +56,10 @@ class _FakeEvents:
         self.last_calendar_id: str | None = None
         self.last_body: dict[str, Any] | None = None
         self.last_list_kwargs: dict[str, Any] | None = None
+        self.last_delete_event_id: str | None = None
         self.call_count = 0
         self.list_call_count = 0
+        self.delete_call_count = 0
 
     def insert(self, *, calendarId: str, body: dict[str, Any]) -> _FakeRequest:  # noqa: N803
         self.call_count += 1
@@ -73,6 +75,8 @@ class _FakeEvents:
         timeMax: str,  # noqa: N803
         singleEvents: bool = True,  # noqa: N803
         orderBy: str = "startTime",  # noqa: N803
+        q: str | None = None,
+        maxResults: int = 50,  # noqa: N803
     ) -> _FakeRequest:
         self.list_call_count += 1
         self.last_calendar_id = calendarId
@@ -82,8 +86,16 @@ class _FakeEvents:
             "timeMax": timeMax,
             "singleEvents": singleEvents,
             "orderBy": orderBy,
+            "q": q,
+            "maxResults": maxResults,
         }
         return _FakeRequest(self._list_response, self._error)
+
+    def delete(self, *, calendarId: str, eventId: str) -> _FakeRequest:  # noqa: N803
+        self.delete_call_count += 1
+        self.last_calendar_id = calendarId
+        self.last_delete_event_id = eventId
+        return _FakeRequest({}, self._error)
 
 
 class _FakeCalendarApiClient:
@@ -334,6 +346,8 @@ async def test_list_events_queries_google_ordered_by_start_time() -> None:
         "timeMax": "2026-07-31T23:59:00+03:00",
         "singleEvents": True,
         "orderBy": "startTime",
+        "q": None,
+        "maxResults": 50,
     }
 
 
@@ -571,3 +585,44 @@ async def test_missing_credentials_file_reports_a_configuration_error() -> None:
 def test_empty_calendar_id_fails_fast() -> None:
     with pytest.raises(ConfigurationError):
         GoogleCalendarService(credentials_path="ignored.json", calendar_id="   ")
+
+
+@pytest.mark.asyncio
+async def test_find_events_passes_query_and_filters_by_summary() -> None:
+    events = _FakeEvents(
+        list_response={
+            "items": [
+                {
+                    "id": "1",
+                    "summary": "Danylo's Birthday",
+                    "start": {"dateTime": START.isoformat()},
+                    "end": {"dateTime": END.isoformat()},
+                },
+                {
+                    "id": "2",
+                    "summary": "Team sync",
+                    "description": "Danylo's Birthday planning",
+                    "start": {"dateTime": START.isoformat()},
+                    "end": {"dateTime": END.isoformat()},
+                },
+            ]
+        }
+    )
+    service, _, _ = _build_service(events=events)
+
+    found = await service.find_events(START, END, query="Danylo's Birthday")
+
+    assert events.last_list_kwargs is not None
+    assert events.last_list_kwargs["q"] == "Danylo's Birthday"
+    assert [item["id"] for item in found] == ["1"]
+
+
+@pytest.mark.asyncio
+async def test_delete_event_calls_google_delete() -> None:
+    events = _FakeEvents()
+    service, _, _ = _build_service(events=events)
+
+    await service.delete_event("evt-danylo")
+
+    assert events.delete_call_count == 1
+    assert events.last_delete_event_id == "evt-danylo"

@@ -80,6 +80,11 @@ def test_list_events_request_requires_a_window() -> None:
         ParsedCalendarRequest(action=CalendarAction.LIST_EVENTS)
 
 
+def test_delete_event_request_requires_a_query() -> None:
+    with pytest.raises(ValidationError):
+        ParsedCalendarRequest(action=CalendarAction.DELETE_EVENT)
+
+
 def test_find_slots_request_requires_a_window() -> None:
     with pytest.raises(ValidationError):
         ParsedCalendarRequest(action=CalendarAction.FIND_SLOTS)

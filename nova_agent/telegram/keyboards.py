@@ -7,7 +7,10 @@ from nova_agent.models.response import ResponseButton
 BUTTONS_PER_ROW = 2
 
 
-def build_reply_markup(buttons: Sequence[ResponseButton]) -> InlineKeyboardMarkup | None:
+def build_reply_markup(
+    buttons: Sequence[ResponseButton],
+    buttons_per_row: int = BUTTONS_PER_ROW,
+) -> InlineKeyboardMarkup | None:
     """Translate transport-agnostic buttons into an inline keyboard.
 
     This is the only place the domain's button model meets Telegram's, so handlers
@@ -17,9 +20,10 @@ def build_reply_markup(buttons: Sequence[ResponseButton]) -> InlineKeyboardMarku
     if not buttons:
         return None
 
+    per_row = buttons_per_row if buttons_per_row > 0 else BUTTONS_PER_ROW
     rows = [
         [InlineKeyboardButton(text=button.label, callback_data=button.callback_data) for button in chunk]
-        for chunk in _chunk(buttons, BUTTONS_PER_ROW)
+        for chunk in _chunk(buttons, per_row)
     ]
     return InlineKeyboardMarkup(rows)
 

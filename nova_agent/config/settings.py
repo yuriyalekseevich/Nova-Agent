@@ -28,6 +28,10 @@ class Settings(BaseSettings):
         alias="GOOGLE_CREDENTIALS_PATH",
     )
     google_calendar_id: str = Field(default="primary", alias="GOOGLE_CALENDAR_ID")
+    google_tasks_user_email: str = Field(
+        default="maliyov533@gmail.com",
+        alias="GOOGLE_TASKS_USER_EMAIL",
+    )
     calendar_timeout_seconds: float = Field(default=20.0, alias="CALENDAR_TIMEOUT_SECONDS")
     calendar_confirmation_ttl_seconds: float = Field(
         default=900.0,

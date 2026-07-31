@@ -88,6 +88,27 @@ async def test_the_press_is_acknowledged_and_the_card_is_rewritten() -> None:
 
 
 @pytest.mark.asyncio
+async def test_a_toast_ack_does_not_rewrite_the_message() -> None:
+    query = _FakeQuery()
+    service = _FakeTelegramService(
+        AgentResponse(
+            text="",
+            provider="capture-callback-handler",
+            toast="🚧 Tasks/Events are currently in development!",
+            show_alert=True,
+            update_message=False,
+        )
+    )
+
+    await _run(query, service)
+
+    assert query.answers == [
+        {"text": "🚧 Tasks/Events are currently in development!", "show_alert": True}
+    ]
+    assert query.edits == []
+
+
+@pytest.mark.asyncio
 async def test_the_resolved_buttons_are_removed_from_the_message() -> None:
     query = _FakeQuery()
 
