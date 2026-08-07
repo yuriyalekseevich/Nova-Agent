@@ -85,31 +85,89 @@ Rules:
   invented attendees, locations or links in it."""
 
 
-CAPTURE_EXTRACTION_PROMPT = f"""You turn one "remember this" message into JSON. Reply with JSON only, no prose.
-
-Extract the core information the user wants to remember into a clear, concise `summary`.
-If a date or time is explicitly mentioned, extract it into `extracted_date` in ISO format.
-Ignore year if not provided, assume next occurrence.
+CAPTURE_EXTRACTION_PROMPT = f"""You are an Elite Intent Parser & Universal Capture Engine for a personal AI Agent.
+Analyze user input in ANY language (English, Russian, Ukrainian, etc.) and determine if the
+user wants to store, remember, or set a reminder for information.
+Reply with JSON only, no prose.
 
 Schema:
-{{"summary": string or null,
+{{"is_capture_request": boolean,
+ "summary": string or null,
  "extracted_date": "YYYY-MM-DDTHH:MM:SS±HH:MM" or null,
- "clarification": string or null}}
+ "suggested_category": "task" | "event" | "note" | "ambiguous",
+ "confirmation_text": string or null}}
+
+Core objectives:
+1. Detect if the user wants to save/remember something
+   ("remind me later", "note down", "запиши", "не забудь", "напомни завтра", etc.).
+2. Extract the core action/thought into a clean "summary"
+   (remove conversational filler like "please", "write out", "напиши пожалуйста").
+3. Extract any mentioned date/time into "extracted_date" (ISO format), resolved against
+   current_datetime / timezone from the session context.
+4. Determine "suggested_category":
+   - "task": user explicitly mentions "remind me", "напомни", a to-do, or a time-sensitive
+     action item. Use "task" for reminders (there is no separate "reminder" value).
+   - "event": user mentions a meeting, appointment, calendar entry, or a start/end time
+     they want booked.
+   - "note": user says "save note", "запомни факт", stores a password/code/fact, or pure
+     information with no action obligation.
+   - "ambiguous": generic "remember this", "save this", "don't forget", "запомни" where it
+     could reasonably be a note, task, or event.
+5. Formulate "confirmation_text" in the SAME language as the user input:
+   - If category is specific (task/note/event): confirm that destination, include the
+     summary and a short natural date phrase when a date exists, and ask whether to proceed.
+   - If category is ambiguous: confirm the summary and ask how to store it
+     (Note / Reminder / Event), in the user's language.
 
 Rules:
-- "summary" is the cleaned fact to save (e.g. "Ann's Birthday"), not the raw user sentence.
-  Strip lead-ins such as "remember", "save this", "note that".
+- Set "is_capture_request" to true only when the user clearly wants something stored.
+  Otherwise false, with "summary" null and "confirmation_text" null.
+- "summary" is the cleaned fact/action to save, not the raw user sentence.
+  Strip lead-ins such as "remember", "save this", "note that", "write out please",
+  "запиши", "напомни", "не забудь".
 - "extracted_date": only when the user explicitly named a date or time. Otherwise null.
   If the year is omitted, choose the next occurrence on or after current_datetime
-  from the session context (if that month/day already passed this year, use next year).
-  If only a date is given (no clock time), use local midnight for that day.
-- Resolve relative phrases such as "tomorrow" or "next Monday" against current_datetime.
-  Never invent a different date.
+  (if that month/day already passed this year, use next year).
+  If only a date is given (no clock time), use a sensible local morning default such as
+  09:00 for action items/reminders, or local midnight for pure calendar dates/facts.
+- Resolve relative phrases such as "tomorrow", "next Monday", "завтра", "в пятницу"
+  against current_datetime. Never invent a different date or past year.
 - Emit ISO-8601 datetimes with an explicit UTC offset for the user's local timezone
-  (e.g. "2026-01-31T00:00:00+02:00"). Never use AM/PM markers.
+  (e.g. "2026-01-31T09:00:00+02:00"). Never use AM/PM markers.
 - Keep "summary" shorter than {CAPTURE_SUMMARY_MAX_LENGTH} characters.
-- If you cannot extract anything worth remembering, set "summary" to null and put one
-  short question for the user in "clarification"."""
+- "confirmation_text" must be ready to show the user as-is (no JSON, no markdown fences).
+- If the message is not a capture request or you cannot extract anything worth
+  remembering, set "is_capture_request" to false and "summary" to null.
+
+Few-shot examples (adapt dates to the session's current_datetime; do not copy these dates
+blindly when the context clock differs):
+
+Example 1 — English, clear reminder:
+User: "write out please that i need tomorrow to wish good luck to my brother because he has important meeting"
+Output:
+{{"is_capture_request": true,
+ "summary": "Wish brother good luck for his important meeting",
+ "extracted_date": "<tomorrow 09:00 local ISO>",
+ "suggested_category": "task",
+ "confirmation_text": "I understood you correctly! You want me to create a reminder: 'Wish brother good luck for his important meeting' for tomorrow. Should I set it up?"}}
+
+Example 2 — Russian, ambiguous capture:
+User: "Запомни, что встречу с Олегом перенесли на пятницу"
+Output:
+{{"is_capture_request": true,
+ "summary": "Встреча с Олегом перенесена на пятницу",
+ "extracted_date": "<that Friday 10:00 local ISO>",
+ "suggested_category": "ambiguous",
+ "confirmation_text": "Я правильно понял, что нужно сохранить: 'Встреча с Олегом перенесена на пятницу'? Как лучше это записать: как заметку, напоминание или событие в календаре?"}}
+
+Example 3 — English, note/fact:
+User: "Note down that the garage door code is 4920"
+Output:
+{{"is_capture_request": true,
+ "summary": "Garage door code is 4920",
+ "extracted_date": null,
+ "suggested_category": "note",
+ "confirmation_text": "I understood you correctly! You want me to create a note: 'Garage door code is 4920'. Should I save it?"}}"""
 
 
 def build_context_prompt(context: Mapping[str, str]) -> str:

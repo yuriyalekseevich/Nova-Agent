@@ -1,11 +1,9 @@
 import logging
-from datetime import datetime, timedelta, timezone, tzinfo
-from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
+from datetime import timedelta
 
 from nova_agent.config.constants import (
     CAPTURE_CALLBACK_HANDLER_NAME,
     CAPTURE_CONFIRMATION_EXPIRED_MESSAGE,
-    CAPTURE_DATE_FOUND_LABEL,
     CAPTURE_EVENT_BUTTON_LABEL,
     CAPTURE_EVENT_FAILED_MESSAGE,
     CAPTURE_EVENT_SAVED_MESSAGE,
@@ -17,12 +15,11 @@ from nova_agent.config.constants import (
     CAPTURE_TASK_BUTTON_LABEL,
     CAPTURE_TASK_FAILED_MESSAGE,
     CAPTURE_TASK_SAVED_MESSAGE,
-    CAPTURE_TRIAGE_PROMPT,
     DEFAULT_EVENT_DURATION_MINUTES,
 )
 from nova_agent.core.exceptions import NovaAgentError
 from nova_agent.models.callback import CallbackAction, IncomingCallback, build_callback_data
-from nova_agent.models.capture import CaptureDraft
+from nova_agent.models.capture import CaptureCategory, CaptureDraft
 from nova_agent.models.context import RequestContext
 from nova_agent.models.message import IncomingMessage
 from nova_agent.models.response import AgentResponse, ResponseButton
@@ -30,19 +27,17 @@ from nova_agent.services.calendar.service import CalendarService
 from nova_agent.services.capture.parser import CaptureRequestParser
 from nova_agent.services.capture.state import PendingCaptureStore
 from nova_agent.services.notes.apple_notes import NotesService
-from nova_agent.services.tasks.google_tasks import TasksService
+from nova_agent.services.tasks.apple_reminders import RemindersService
 
 logger = logging.getLogger(__name__)
-
-_DATE_FORMAT = "%a %d %b %Y"
-_TIME_FORMAT = "%H:%M"
 
 
 class CaptureHandler:
     """Parses a universal-capture message and offers triage buttons.
 
-    Never persists anything on this path: Note / Task / Event choices are
-    resolved in ``CaptureCallbackHandler``.
+    Shows the model's multilingual ``confirmation_text``. Destination is still
+    chosen by the user via Note / Task / Event buttons (suggested category only
+    orders those buttons). Persistence happens in ``CaptureCallbackHandler``.
     """
 
     def __init__(
@@ -71,30 +66,14 @@ class CaptureHandler:
             user_id=context.user_id,
             chat_id=context.chat_id,
         )
-        logger.info("capture_handler_draft_awaiting_triage")
+        logger.info(
+            "capture_handler_draft_awaiting_triage category=%s",
+            draft.suggested_category.value,
+        )
         return AgentResponse(
-            text=_render_triage_card(draft, user_tz=_user_tz(context)),
+            text=draft.confirmation_text,
             provider=CAPTURE_HANDLER_NAME,
-            buttons=(
-                ResponseButton(
-                    label=CAPTURE_NOTE_BUTTON_LABEL,
-                    callback_data=build_callback_data(
-                        CallbackAction.CAPTURE_SAVE_NOTE, pending.token
-                    ),
-                ),
-                ResponseButton(
-                    label=CAPTURE_TASK_BUTTON_LABEL,
-                    callback_data=build_callback_data(
-                        CallbackAction.CAPTURE_SAVE_TASK, pending.token
-                    ),
-                ),
-                ResponseButton(
-                    label=CAPTURE_EVENT_BUTTON_LABEL,
-                    callback_data=build_callback_data(
-                        CallbackAction.CAPTURE_SAVE_EVENT, pending.token
-                    ),
-                ),
-            ),
+            buttons=_triage_buttons(pending.token, draft.suggested_category),
         )
 
 
@@ -110,12 +89,12 @@ class CaptureCallbackHandler:
         self,
         pending_captures: PendingCaptureStore,
         notes_service: NotesService,
-        tasks_service: TasksService,
+        reminders_service: RemindersService,
         calendar_service: CalendarService,
     ) -> None:
         self._pending_captures = pending_captures
         self._notes_service = notes_service
-        self._tasks_service = tasks_service
+        self._reminders_service = reminders_service
         self._calendar_service = calendar_service
 
     async def handle(self, callback: IncomingCallback, context: RequestContext) -> AgentResponse:
@@ -160,15 +139,15 @@ class CaptureCallbackHandler:
         )
 
     async def _save_task(self, draft: CaptureDraft) -> AgentResponse:
-        saved = await self._tasks_service.create_task(
+        saved = await self._reminders_service.create_reminder(
             title=draft.summary,
             due_date=draft.extracted_date,
         )
         if not saved:
-            logger.warning("capture_callback_task_save_failed")
+            logger.warning("capture_callback_reminder_save_failed")
             return _reply(CAPTURE_TASK_FAILED_MESSAGE, CAPTURE_CALLBACK_HANDLER_NAME)
 
-        logger.info("capture_callback_task_saved")
+        logger.info("capture_callback_reminder_saved")
         return _reply(
             CAPTURE_TASK_SAVED_MESSAGE.format(summary=draft.summary),
             CAPTURE_CALLBACK_HANDLER_NAME,
@@ -202,40 +181,25 @@ def _reply(text: str, provider: str = CAPTURE_HANDLER_NAME) -> AgentResponse:
     return AgentResponse(text=text, provider=provider)
 
 
-def _render_triage_card(draft: CaptureDraft, user_tz: tzinfo | None) -> str:
-    lines = [draft.summary]
-    if draft.extracted_date is not None:
-        lines.append(
-            CAPTURE_DATE_FOUND_LABEL.format(
-                when=_render_datetime(draft.extracted_date, user_tz=user_tz)
-            )
-        )
-    lines.append(CAPTURE_TRIAGE_PROMPT)
-    return "\n".join(lines)
-
-
-def _render_datetime(value: datetime, user_tz: tzinfo | None) -> str:
-    local = _to_local(value, user_tz)
-    if local.hour == 0 and local.minute == 0 and local.second == 0 and local.microsecond == 0:
-        return f"{local.strftime(_DATE_FORMAT)} ({_zone_label(local)})"
-    return (
-        f"{local.strftime(_DATE_FORMAT)}, {local.strftime(_TIME_FORMAT)}"
-        f" ({_zone_label(local)})"
+def _triage_buttons(token: str, category: CaptureCategory) -> tuple[ResponseButton, ...]:
+    note = ResponseButton(
+        label=CAPTURE_NOTE_BUTTON_LABEL,
+        callback_data=build_callback_data(CallbackAction.CAPTURE_SAVE_NOTE, token),
     )
-
-
-def _user_tz(context: RequestContext) -> tzinfo:
-    try:
-        return ZoneInfo(context.timezone)
-    except (ZoneInfoNotFoundError, ValueError):
-        return context.current_datetime.tzinfo or timezone.utc
-
-
-def _to_local(value: datetime, user_tz: tzinfo | None) -> datetime:
-    if user_tz is None:
-        return value
-    return value.astimezone(user_tz)
-
-
-def _zone_label(value: datetime) -> str:
-    return value.tzname() or value.strftime("%z")
+    task = ResponseButton(
+        label=CAPTURE_TASK_BUTTON_LABEL,
+        callback_data=build_callback_data(CallbackAction.CAPTURE_SAVE_TASK, token),
+    )
+    event = ResponseButton(
+        label=CAPTURE_EVENT_BUTTON_LABEL,
+        callback_data=build_callback_data(CallbackAction.CAPTURE_SAVE_EVENT, token),
+    )
+    if category is CaptureCategory.TASK:
+        ordered = (task, note, event)
+    elif category is CaptureCategory.EVENT:
+        ordered = (event, note, task)
+    elif category is CaptureCategory.NOTE:
+        ordered = (note, task, event)
+    else:
+        ordered = (note, task, event)
+    return ordered

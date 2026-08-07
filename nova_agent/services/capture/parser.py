@@ -4,19 +4,35 @@ from datetime import datetime
 from typing import Protocol
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-from pydantic import BaseModel, ConfigDict, ValidationError
+from pydantic import BaseModel, ConfigDict, ValidationError, field_validator
 
 from nova_agent.ai.prompts import build_capture_extraction_prompt
 from nova_agent.ai.providers.base import StructuredAIProvider
-from nova_agent.config.constants import CAPTURE_REQUEST_UNCLEAR_MESSAGE, CAPTURE_SUMMARY_MAX_LENGTH
+from nova_agent.config.constants import (
+    CAPTURE_CONFIRMATION_MAX_LENGTH,
+    CAPTURE_REQUEST_UNCLEAR_MESSAGE,
+    CAPTURE_SUMMARY_MAX_LENGTH,
+)
 from nova_agent.core.exceptions import CaptureParsingError
-from nova_agent.models.capture import CaptureDraft
+from nova_agent.models.capture import CaptureCategory, CaptureDraft
 from nova_agent.models.context import RequestContext
 from nova_agent.models.message import IncomingMessage
 
 logger = logging.getLogger(__name__)
 
 _JSON_FENCE = "```"
+_CATEGORY_ALIASES = {
+    "task": CaptureCategory.TASK,
+    "reminder": CaptureCategory.TASK,
+    "reminders": CaptureCategory.TASK,
+    "todo": CaptureCategory.TASK,
+    "event": CaptureCategory.EVENT,
+    "calendar": CaptureCategory.EVENT,
+    "meeting": CaptureCategory.EVENT,
+    "note": CaptureCategory.NOTE,
+    "notes": CaptureCategory.NOTE,
+    "ambiguous": CaptureCategory.AMBIGUOUS,
+}
 
 
 class CaptureRequestParser(Protocol):
@@ -40,9 +56,19 @@ class _RawExtraction(BaseModel):
 
     model_config = ConfigDict(extra="ignore")
 
+    is_capture_request: bool | None = None
     summary: str | None = None
     extracted_date: str | None = None
+    suggested_category: str | None = None
+    confirmation_text: str | None = None
     clarification: str | None = None
+
+    @field_validator("suggested_category")
+    @classmethod
+    def _normalize_category(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        return value.strip().casefold() or None
 
 
 class AICaptureRequestParser:
@@ -68,8 +94,9 @@ class AICaptureRequestParser:
         extraction = self._load(raw_reply)
         draft = self._to_draft(extraction, context)
         logger.info(
-            "capture_parser_finished has_date=%s",
+            "capture_parser_finished has_date=%s category=%s",
             draft.extracted_date is not None,
+            draft.suggested_category.value,
         )
         return draft
 
@@ -92,10 +119,18 @@ class AICaptureRequestParser:
         extraction: _RawExtraction,
         context: RequestContext,
     ) -> CaptureDraft:
+        if extraction.is_capture_request is False:
+            raise CaptureParsingError(CAPTURE_REQUEST_UNCLEAR_MESSAGE)
+
         summary = (extraction.summary or "").strip()
         if not summary:
             question = (extraction.clarification or "").strip() or CAPTURE_REQUEST_UNCLEAR_MESSAGE
             raise CaptureParsingError(question)
+
+        category = _resolve_category(extraction.suggested_category)
+        confirmation = (extraction.confirmation_text or "").strip()
+        if not confirmation:
+            confirmation = _fallback_confirmation(summary=summary, category=category)
 
         tzinfo = _resolve_timezone(context.timezone)
         extracted_date: datetime | None = None
@@ -106,9 +141,39 @@ class AICaptureRequestParser:
             return CaptureDraft(
                 summary=_truncate(summary, CAPTURE_SUMMARY_MAX_LENGTH),
                 extracted_date=extracted_date,
+                suggested_category=category,
+                confirmation_text=_truncate(confirmation, CAPTURE_CONFIRMATION_MAX_LENGTH),
             )
         except ValidationError as exc:
             raise CaptureParsingError("Extracted capture draft is invalid") from exc
+
+
+def _resolve_category(raw: str | None) -> CaptureCategory:
+    if raw is None:
+        return CaptureCategory.AMBIGUOUS
+    return _CATEGORY_ALIASES.get(raw, CaptureCategory.AMBIGUOUS)
+
+
+def _fallback_confirmation(*, summary: str, category: CaptureCategory) -> str:
+    if category is CaptureCategory.TASK:
+        return (
+            f"I understood you correctly! You want me to create a reminder: '{summary}'. "
+            "Should I set it up?"
+        )
+    if category is CaptureCategory.NOTE:
+        return (
+            f"I understood you correctly! You want me to create a note: '{summary}'. "
+            "Should I save it?"
+        )
+    if category is CaptureCategory.EVENT:
+        return (
+            f"I understood you correctly! You want me to create an event: '{summary}'. "
+            "Should I set it up?"
+        )
+    return (
+        f"I understood you want to save this: '{summary}'. "
+        "How would you like me to store it (Note, Reminder, or Event)?"
+    )
 
 
 def _parse_datetime(value: str, tzinfo: ZoneInfo) -> datetime:

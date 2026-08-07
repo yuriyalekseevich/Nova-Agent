@@ -125,3 +125,64 @@ def test_add_note_create_does_not_route_to_manage_notes() -> None:
         text="add new note to buy flowers for wife",
     )
     assert detector.detect(message) == Intent.CAPTURE
+
+
+def test_detect_manage_reminders_intent() -> None:
+    detector = IntentDetector()
+    phrases = (
+        "delete reminder buy milk",
+        "complete reminder call Ann",
+        "rename reminder milk to buy oat milk",
+        "show my reminders",
+        "list reminders about milk",
+        "Do you see any reminders with the date in the past?",
+        "show overdue reminders",
+    )
+    for text in phrases:
+        message = IncomingMessage(user_id=1, chat_id=1, text=text)
+        assert detector.detect(message) == Intent.MANAGE_REMINDERS, text
+
+
+def test_create_reminder_still_routes_to_capture_not_manage() -> None:
+    detector = IntentDetector()
+    phrases = (
+        "remind me to buy milk",
+        "create reminder for groceries",
+        "i need a reminder to call Ann",
+    )
+    for text in phrases:
+        message = IncomingMessage(user_id=1, chat_id=1, text=text)
+        assert detector.detect(message) == Intent.CAPTURE, text
+
+
+def test_reminders_followups_route_when_list_context_exists() -> None:
+    detector = IntentDetector(
+        has_reminders_context=lambda user_id, chat_id: True,
+        match_reminders_followup=lambda user_id, chat_id, text: "встреча" in text.casefold(),
+    )
+    phrases = (
+        "could you delete it?",
+        "delete it",
+        "Встреча с подругой Иры · 2025-8-22T0:0:00",
+    )
+    for text in phrases:
+        message = IncomingMessage(user_id=1, chat_id=1, text=text)
+        assert detector.detect(message) == Intent.MANAGE_REMINDERS, text
+
+
+def test_reminders_followups_stay_chat_without_context() -> None:
+    detector = IntentDetector(has_reminders_context=lambda user_id, chat_id: False)
+    message = IncomingMessage(user_id=1, chat_id=1, text="could you delete it?")
+    assert detector.detect(message) == Intent.CHAT
+
+
+def test_reminders_title_fragment_routes_with_list_context() -> None:
+    detector = IntentDetector(has_reminders_context=lambda user_id, chat_id: True)
+    message = IncomingMessage(user_id=1, chat_id=1, text="birthday cake")
+    assert detector.detect(message) == Intent.MANAGE_REMINDERS
+
+
+def test_reminders_awaiting_edit_routes_plain_reply() -> None:
+    detector = IntentDetector(has_reminders_awaiting=lambda user_id, chat_id: True)
+    message = IncomingMessage(user_id=1, chat_id=1, text="tomorrow at 10:00")
+    assert detector.detect(message) == Intent.MANAGE_REMINDERS

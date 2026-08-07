@@ -8,11 +8,10 @@ from nova_agent.config.constants import (
     CAPTURE_NOTE_BUTTON_LABEL,
     CAPTURE_REQUEST_UNCLEAR_MESSAGE,
     CAPTURE_TASK_BUTTON_LABEL,
-    CAPTURE_TRIAGE_PROMPT,
 )
 from nova_agent.core.exceptions import CaptureParsingError
 from nova_agent.models.callback import CallbackAction, parse_callback_data
-from nova_agent.models.capture import CaptureDraft
+from nova_agent.models.capture import CaptureCategory, CaptureDraft
 from nova_agent.models.context import RequestContext
 from nova_agent.models.message import IncomingMessage
 from nova_agent.services.capture.handlers import CaptureHandler
@@ -29,6 +28,11 @@ class _StubParser:
         self._draft = draft or CaptureDraft(
             summary="Ann's Birthday",
             extracted_date=datetime(2027, 1, 31, tzinfo=KYIV),
+            suggested_category=CaptureCategory.AMBIGUOUS,
+            confirmation_text=(
+                "I understood you want to save this: 'Ann's Birthday'. "
+                "How would you like me to store it (Note, Reminder, or Event)?"
+            ),
         )
         self._error = error
 
@@ -57,7 +61,7 @@ def _build_handler(
 
 
 @pytest.mark.asyncio
-async def test_handle_stores_draft_and_offers_triage_buttons() -> None:
+async def test_handle_shows_confirmation_text_and_triage_buttons() -> None:
     handler, store = _build_handler()
 
     response = await handler.handle(
@@ -66,8 +70,7 @@ async def test_handle_stores_draft_and_offers_triage_buttons() -> None:
     )
 
     assert "Ann's Birthday" in response.text
-    assert "Date found:" in response.text
-    assert CAPTURE_TRIAGE_PROMPT in response.text
+    assert "How would you like me to store it" in response.text
     assert [button.label for button in response.buttons] == [
         CAPTURE_NOTE_BUTTON_LABEL,
         CAPTURE_TASK_BUTTON_LABEL,
@@ -85,17 +88,29 @@ async def test_handle_stores_draft_and_offers_triage_buttons() -> None:
 
 
 @pytest.mark.asyncio
-async def test_handle_omits_date_line_when_none_extracted() -> None:
-    handler, _ = _build_handler(draft=CaptureDraft(summary="Buy oat milk"))
+async def test_handle_orders_task_button_first_for_task_category() -> None:
+    handler, _ = _build_handler(
+        draft=CaptureDraft(
+            summary="Wish brother good luck",
+            suggested_category=CaptureCategory.TASK,
+            confirmation_text=(
+                "I understood you correctly! You want me to create a reminder: "
+                "'Wish brother good luck'. Should I set it up?"
+            ),
+        )
+    )
 
     response = await handler.handle(
-        message=IncomingMessage(user_id=USER_ID, chat_id=CHAT_ID, text="note that I prefer oat milk"),
+        message=IncomingMessage(
+            user_id=USER_ID,
+            chat_id=CHAT_ID,
+            text="remind me tomorrow to wish brother good luck",
+        ),
         context=_context(),
     )
 
-    assert response.text.startswith("Buy oat milk")
-    assert "Date found:" not in response.text
-    assert CAPTURE_TRIAGE_PROMPT in response.text
+    assert response.buttons[0].label == CAPTURE_TASK_BUTTON_LABEL
+    assert "create a reminder" in response.text
 
 
 @pytest.mark.asyncio

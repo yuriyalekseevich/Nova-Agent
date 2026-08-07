@@ -93,6 +93,7 @@ CAPTURE_HANDLER_NAME = "capture-handler"
 CAPTURE_CALLBACK_HANDLER_NAME = "capture-callback-handler"
 
 CAPTURE_SUMMARY_MAX_LENGTH = 200
+CAPTURE_CONFIRMATION_MAX_LENGTH = 1000
 
 NOTES_HANDLER_NAME = "notes-handler"
 NOTES_CALLBACK_HANDLER_NAME = "notes-callback-handler"
@@ -123,20 +124,98 @@ NOTES_QUERY_UNCLEAR_MESSAGE = (
     '"remove notes about Atomic Habits".'
 )
 
+REMINDERS_HANDLER_NAME = "reminders-handler"
+REMINDERS_CALLBACK_HANDLER_NAME = "reminders-callback-handler"
+REMINDERS_FETCH_MAX = 500
+REMINDERS_PREVIEW_LIMIT = 5
+REMINDERS_SEARCH_MAX_RESULTS = 8
+REMINDERS_NONE_FOUND_MESSAGE = 'I could not find any Apple Reminders matching "{query}".'
+REMINDERS_NONE_OVERDUE_MESSAGE = "I could not find any overdue Apple Reminders."
+REMINDERS_UNAVAILABLE_MESSAGE = (
+    "⚠️ I could not reach Apple Reminders right now. Please try again on this Mac."
+)
+REMINDERS_QUERY_UNCLEAR_MESSAGE = (
+    "Which reminder should I change? For example: "
+    '"delete reminder buy milk", "complete reminder call Ann", or '
+    '"rename reminder milk to buy oat milk".'
+)
+REMINDERS_UPDATE_MISSING_TITLE_MESSAGE = (
+    "What should I rename it to? For example: "
+    '"Meeting with Ann" or "Buy oat milk".'
+)
+REMINDERS_UPDATE_MISSING_DUE_MESSAGE = (
+    "When should I set it for? For example: "
+    '"tomorrow at 9:00", "Friday 15:30", or "2026-08-10 10:00".'
+)
+REMINDERS_UPDATE_DUE_UNCLEAR_MESSAGE = (
+    "I could not understand that date/time. Try something like "
+    '"tomorrow at 9:00" or "Friday 15:30".'
+)
+REMINDERS_ASK_NEW_TITLE_MESSAGE = 'What should I rename "{name}" to?'
+REMINDERS_ASK_NEW_DUE_MESSAGE = (
+    'When should I reschedule "{name}" for?\n'
+    "Examples: tomorrow at 9:00, Friday 15:30, day after tomorrow 10:00."
+)
+REMINDERS_BROWSE_OVERDUE_INTRO = (
+    "Yes — I found {total} overdue reminder{s}. Here are the latest {shown}:"
+)
+REMINDERS_BROWSE_LIST_INTRO = (
+    "Yes — I found {total} reminder{s}. Here are the latest {shown}:"
+)
+REMINDERS_BROWSE_SEARCH_INTRO = (
+    "I found {total} reminder{s} matching \"{query}\". Here are the latest {shown}:"
+)
+REMINDERS_BROWSE_FOOTER = (
+    "Tap one to delete or edit it.\n"
+    "If the one you want isn't here, just tell me something you remember "
+    "from the title and I'll search for it."
+)
+REMINDERS_PICK_PROMPT = 'What should I do with "{name}"?'
+REMINDERS_SELECT_LABEL = "📌 {title}"
+REMINDERS_SELECT_COMPLETE_LABEL = "✅ {title}"
+REMINDERS_SELECT_DELETE_LABEL = "🗑️ {title}"
+REMINDERS_SELECT_UPDATE_LABEL = "✏️ {title}"
+REMINDERS_SELECT_PROMPT = "Select which reminder to {action}:"
+REMINDERS_ACTION_DELETE_LABEL = "🗑️ Delete"
+REMINDERS_ACTION_RENAME_LABEL = "✏️ Rename"
+REMINDERS_ACTION_RESCHEDULE_LABEL = "🕒 Reschedule"
+REMINDERS_APPLY_ALL_BUTTON_LABEL = "🗑️ Delete all"
+REMINDERS_CONFIRM_BUTTON_LABEL = "🗑️ Delete"
+REMINDERS_CANCEL_BUTTON_LABEL = "↩️ Cancel"
+REMINDERS_CANCELLED_MESSAGE = "👌 No changes made to Reminders."
+REMINDERS_COMPLETED_MESSAGE = '✅ Completed in Apple Reminders: "{name}"'
+REMINDERS_DELETED_MESSAGE = '✅ Deleted from Apple Reminders: "{name}"'
+REMINDERS_DELETED_ALL_MESSAGE = "✅ Deleted {count} reminders from Apple Reminders."
+REMINDERS_DELETE_CONFIRM_PROMPT = 'Delete this Apple Reminder?\n\n"{name}"'
+REMINDERS_DELETE_ALL_CONFIRM_PROMPT = (
+    "Delete these {count} Apple Reminders?\n\n{list}"
+)
+REMINDERS_UPDATED_MESSAGE = '✅ Renamed in Apple Reminders: "{old_name}" → "{new_name}"'
+REMINDERS_RESCHEDULED_MESSAGE = (
+    '✅ Rescheduled in Apple Reminders: "{name}" → {when}'
+)
+REMINDERS_FAILED_MESSAGE = (
+    "⚠️ I could not update that reminder. Nothing was changed, please try again."
+)
+REMINDERS_SEARCH_HINT_MESSAGE = (
+    "I couldn't find a reminder matching \"{query}\". "
+    "Tell me another word from the title and I'll try again."
+)
+
 CAPTURE_NOTE_BUTTON_LABEL = "📝 Note"
-CAPTURE_TASK_BUTTON_LABEL = "✅ Task"
+CAPTURE_TASK_BUTTON_LABEL = "✅ Reminder"
 CAPTURE_EVENT_BUTTON_LABEL = "📅 Event"
 
 CAPTURE_TRIAGE_PROMPT = "How would you like to save this?"
 CAPTURE_DATE_FOUND_LABEL = "Date found: {when}"
 CAPTURE_NOTE_SAVED_MESSAGE = "✅ Saved to Apple Notes: {summary}"
-CAPTURE_TASK_SAVED_MESSAGE = "✅ Saved to Google Tasks: {summary}"
+CAPTURE_TASK_SAVED_MESSAGE = "✅ Saved to Apple Reminders: {summary}"
 CAPTURE_EVENT_SAVED_MESSAGE = "✅ Saved to Google Calendar: {summary}"
 CAPTURE_NOTE_FAILED_MESSAGE = (
     "⚠️ I could not save that to Apple Notes. Nothing was saved, please try again."
 )
 CAPTURE_TASK_FAILED_MESSAGE = (
-    "⚠️ I could not save that to Google Tasks. Nothing was saved, please try again."
+    "⚠️ I could not save that to Apple Reminders. Nothing was saved, please try again."
 )
 CAPTURE_EVENT_FAILED_MESSAGE = (
     "⚠️ I could not add the event to Google Calendar. Nothing was saved, please try again."

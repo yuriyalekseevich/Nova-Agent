@@ -41,6 +41,13 @@ class CallbackAction(StrEnum):
     NOTE_DELETE_DECLINE = "note_del_no"
     NOTE_DELETE_SELECT = "note_del_sel"
     NOTE_DELETE_ALL = "note_del_all"
+    REMINDER_SELECT = "rem_sel"
+    REMINDER_CANCEL = "rem_cancel"
+    REMINDER_CONFIRM = "rem_ok"
+    REMINDER_APPLY_ALL = "rem_all"
+    REMINDER_DELETE = "rem_del"
+    REMINDER_RENAME = "rem_ren"
+    REMINDER_RESCHEDULE = "rem_due"
 
 
 class IncomingCallback(BaseModel):

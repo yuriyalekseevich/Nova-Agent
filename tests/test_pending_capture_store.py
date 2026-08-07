@@ -28,6 +28,7 @@ def _build_draft(summary: str = "Ann's Birthday") -> CaptureDraft:
     return CaptureDraft(
         summary=summary,
         extracted_date=datetime(2027, 1, 31, tzinfo=KYIV),
+        confirmation_text=f"Save this: '{summary}'?",
     )
 
 

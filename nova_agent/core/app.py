@@ -26,7 +26,10 @@ from nova_agent.services.handlers.registry import IntentHandlerRegistry
 from nova_agent.services.notes.apple_notes import AppleNotesService
 from nova_agent.services.notes.handlers import NotesCallbackHandler, NotesHandler
 from nova_agent.services.notes.state import PendingNoteDeletionStore
-from nova_agent.services.tasks.google_tasks import GoogleTasksService
+from nova_agent.services.tasks.apple_reminders import AppleRemindersService
+from nova_agent.services.tasks.handlers import RemindersCallbackHandler, RemindersHandler
+from nova_agent.services.tasks.list_memory import LastRemindersStore
+from nova_agent.services.tasks.state import PendingReminderActionStore
 from nova_agent.stt.providers.groq_stt_provider import GroqSttProvider
 from nova_agent.stt.service import SttService
 from nova_agent.services.intent_detector import IntentDetector
@@ -55,7 +58,18 @@ def create_and_run_app() -> None:
     stt_service = SttService(provider=stt_provider)
     context_service = ContextService(timezone_name=settings.default_timezone)
     agenda_memory = LastAgendaStore(ttl_seconds=settings.calendar_confirmation_ttl_seconds)
-    intent_detector = IntentDetector(has_calendar_context=agenda_memory.has_context)
+    reminders_list_memory = LastRemindersStore(
+        ttl_seconds=settings.calendar_confirmation_ttl_seconds
+    )
+    pending_reminder_actions = PendingReminderActionStore(
+        ttl_seconds=settings.calendar_confirmation_ttl_seconds
+    )
+    intent_detector = IntentDetector(
+        has_calendar_context=agenda_memory.has_context,
+        has_reminders_context=reminders_list_memory.has_context,
+        match_reminders_followup=reminders_list_memory.matches_followup,
+        has_reminders_awaiting=pending_reminder_actions.has_awaiting,
+    )
 
     calendar_service = GoogleCalendarService(
         credentials_path=settings.google_credentials_path,
@@ -98,6 +112,13 @@ def create_and_run_app() -> None:
         pending_deletions=pending_note_deletions,
     )
 
+    reminders_service = AppleRemindersService()
+    reminders_handler = RemindersHandler(
+        reminders_service=reminders_service,
+        pending_actions=pending_reminder_actions,
+        list_memory=reminders_list_memory,
+    )
+
     chat_handler = ChatHandler(ai_service=ai_service)
     handler_registry = IntentHandlerRegistry(
         handlers={
@@ -109,6 +130,7 @@ def create_and_run_app() -> None:
             Intent.CREATE_TASK: capture_handler,
             Intent.CAPTURE: capture_handler,
             Intent.MANAGE_NOTES: notes_handler,
+            Intent.MANAGE_REMINDERS: reminders_handler,
         },
         fallback_handler=chat_handler,
     )
@@ -123,20 +145,20 @@ def create_and_run_app() -> None:
         pending_deletions=pending_deletions,
         agenda_memory=agenda_memory,
     )
-    tasks_service = GoogleTasksService(
-        credentials_path=settings.google_credentials_path,
-        delegated_user=settings.google_tasks_user_email,
-        timeout_seconds=settings.calendar_timeout_seconds,
-    )
     capture_callback_handler = CaptureCallbackHandler(
         pending_captures=pending_captures,
         notes_service=notes_service,
-        tasks_service=tasks_service,
+        reminders_service=reminders_service,
         calendar_service=calendar_service,
     )
     notes_callback_handler = NotesCallbackHandler(
         notes_service=notes_service,
         pending_deletions=pending_note_deletions,
+    )
+    reminders_callback_handler = RemindersCallbackHandler(
+        reminders_service=reminders_service,
+        pending_actions=pending_reminder_actions,
+        list_memory=reminders_list_memory,
     )
     callback_registry = CallbackHandlerRegistry(
         handlers={
@@ -156,6 +178,13 @@ def create_and_run_app() -> None:
             CallbackAction.NOTE_DELETE_DECLINE: notes_callback_handler,
             CallbackAction.NOTE_DELETE_SELECT: notes_callback_handler,
             CallbackAction.NOTE_DELETE_ALL: notes_callback_handler,
+            CallbackAction.REMINDER_SELECT: reminders_callback_handler,
+            CallbackAction.REMINDER_CANCEL: reminders_callback_handler,
+            CallbackAction.REMINDER_CONFIRM: reminders_callback_handler,
+            CallbackAction.REMINDER_APPLY_ALL: reminders_callback_handler,
+            CallbackAction.REMINDER_DELETE: reminders_callback_handler,
+            CallbackAction.REMINDER_RENAME: reminders_callback_handler,
+            CallbackAction.REMINDER_RESCHEDULE: reminders_callback_handler,
         }
     )
     logger.info(

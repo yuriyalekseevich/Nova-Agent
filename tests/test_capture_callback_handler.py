@@ -39,14 +39,39 @@ class _StubNotesService:
         return self.succeed
 
 
-class _StubTasksService:
+class _StubRemindersService:
     def __init__(self, succeed: bool = True) -> None:
         self.succeed = succeed
         self.calls: list[dict[str, Any]] = []
 
-    async def create_task(self, title: str, due_date: datetime | None = None) -> bool:
+    async def create_reminder(self, title: str, due_date: datetime | None = None) -> bool:
         self.calls.append({"title": title, "due_date": due_date})
         return self.succeed
+
+    async def list_reminders(
+        self,
+        query: str | None = None,
+        *,
+        due_before: datetime | None = None,
+    ) -> list[dict[str, str]]:
+        _ = (query, due_before)
+        return []
+
+    async def complete_reminder(self, reminder_id: str) -> bool:
+        _ = reminder_id
+        return True
+
+    async def delete_reminder(self, reminder_id: str) -> bool:
+        _ = reminder_id
+        return True
+
+    async def update_reminder(self, reminder_id: str, new_title: str) -> bool:
+        _ = (reminder_id, new_title)
+        return True
+
+    async def update_reminder_due(self, reminder_id: str, due_date: datetime) -> bool:
+        _ = (reminder_id, due_date)
+        return True
 
 
 class _StubCalendarService:
@@ -122,14 +147,14 @@ def _build(
     summary: str = "Ann's Birthday",
     *,
     notes: _StubNotesService | None = None,
-    tasks: _StubTasksService | None = None,
+    reminders: _StubRemindersService | None = None,
     calendar: _StubCalendarService | None = None,
 ) -> tuple[
     CaptureCallbackHandler,
     PendingCaptureStore,
     str,
     _StubNotesService,
-    _StubTasksService,
+    _StubRemindersService,
     _StubCalendarService,
 ]:
     store = PendingCaptureStore()
@@ -137,20 +162,21 @@ def _build(
         draft=CaptureDraft(
             summary=summary,
             extracted_date=datetime(2027, 1, 31, tzinfo=KYIV),
+            confirmation_text=f"Save this: '{summary}'?",
         ),
         user_id=USER_ID,
         chat_id=CHAT_ID,
     )
     notes_service = notes or _StubNotesService()
-    tasks_service = tasks or _StubTasksService()
+    reminders_service = reminders or _StubRemindersService()
     calendar_service = calendar or _StubCalendarService()
     handler = CaptureCallbackHandler(
         pending_captures=store,
         notes_service=notes_service,
-        tasks_service=tasks_service,
+        reminders_service=reminders_service,
         calendar_service=calendar_service,
     )
-    return handler, store, pending.token, notes_service, tasks_service, calendar_service
+    return handler, store, pending.token, notes_service, reminders_service, calendar_service
 
 
 def _callback(
@@ -191,8 +217,8 @@ async def test_save_note_reports_failure_without_restoring_token() -> None:
 
 
 @pytest.mark.asyncio
-async def test_save_task_writes_to_google_tasks_with_due_date() -> None:
-    handler, store, token, _, tasks, _ = _build()
+async def test_save_task_writes_to_apple_reminders_with_due_date() -> None:
+    handler, store, token, _, reminders, _ = _build()
 
     response = await handler.handle(
         callback=_callback(CallbackAction.CAPTURE_SAVE_TASK, token),
@@ -200,7 +226,7 @@ async def test_save_task_writes_to_google_tasks_with_due_date() -> None:
     )
 
     assert response.text == CAPTURE_TASK_SAVED_MESSAGE.format(summary="Ann's Birthday")
-    assert tasks.calls == [
+    assert reminders.calls == [
         {"title": "Ann's Birthday", "due_date": datetime(2027, 1, 31, tzinfo=KYIV)}
     ]
     assert store.pending_count == 0
@@ -208,7 +234,7 @@ async def test_save_task_writes_to_google_tasks_with_due_date() -> None:
 
 @pytest.mark.asyncio
 async def test_save_task_reports_failure() -> None:
-    handler, _, token, _, _, _ = _build(tasks=_StubTasksService(succeed=False))
+    handler, _, token, _, _, _ = _build(reminders=_StubRemindersService(succeed=False))
 
     response = await handler.handle(
         callback=_callback(CallbackAction.CAPTURE_SAVE_TASK, token),
@@ -240,7 +266,10 @@ async def test_save_event_writes_to_google_calendar() -> None:
 async def test_save_event_without_extracted_date_uses_session_now() -> None:
     store = PendingCaptureStore()
     pending = store.reserve(
-        draft=CaptureDraft(summary="Quick catch-up"),
+        draft=CaptureDraft(
+            summary="Quick catch-up",
+            confirmation_text="Save this: 'Quick catch-up'?",
+        ),
         user_id=USER_ID,
         chat_id=CHAT_ID,
     )
@@ -248,7 +277,7 @@ async def test_save_event_without_extracted_date_uses_session_now() -> None:
     handler = CaptureCallbackHandler(
         pending_captures=store,
         notes_service=_StubNotesService(),
-        tasks_service=_StubTasksService(),
+        reminders_service=_StubRemindersService(),
         calendar_service=calendar,
     )
 

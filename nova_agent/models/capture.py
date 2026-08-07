@@ -1,9 +1,22 @@
 from datetime import datetime
+from enum import StrEnum
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
-from nova_agent.config.constants import CAPTURE_SUMMARY_MAX_LENGTH
+from nova_agent.config.constants import (
+    CAPTURE_CONFIRMATION_MAX_LENGTH,
+    CAPTURE_SUMMARY_MAX_LENGTH,
+)
 from nova_agent.models.callback import TOKEN_PATTERN
+
+
+class CaptureCategory(StrEnum):
+    """Suggested destination for a capture draft before the user confirms."""
+
+    TASK = "task"
+    EVENT = "event"
+    NOTE = "note"
+    AMBIGUOUS = "ambiguous"
 
 
 class CaptureDraft(BaseModel):
@@ -12,12 +25,17 @@ class CaptureDraft(BaseModel):
     ``extracted_date`` is optional: many notes have no temporal entity. When
     present it must be timezone-aware so display and later Event conversion
     share the same instant semantics as calendar drafts.
+
+    ``confirmation_text`` is the multilingual confirmation the model wrote for
+    the user; the handler shows it instead of a fixed English triage card.
     """
 
     model_config = ConfigDict(frozen=True)
 
     summary: str = Field(min_length=1, max_length=CAPTURE_SUMMARY_MAX_LENGTH)
     extracted_date: datetime | None = None
+    suggested_category: CaptureCategory = CaptureCategory.AMBIGUOUS
+    confirmation_text: str = Field(min_length=1, max_length=CAPTURE_CONFIRMATION_MAX_LENGTH)
 
     @field_validator("extracted_date")
     @classmethod
