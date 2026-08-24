@@ -5,6 +5,8 @@ from typing import Any
 from pydantic import Field, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
+from nova_agent.models.notion import NotionDatabaseKey, default_notion_databases
+
 
 class Settings(BaseSettings):
     model_config = SettingsConfigDict(env_file=".env", env_file_encoding="utf-8", extra="ignore")
@@ -42,16 +44,9 @@ class Settings(BaseSettings):
 
     notion_api_key: str = Field(default="", alias="NOTION_API_KEY")
     notion_logs_database_id: str = Field(default="", alias="NOTION_LOGS_DATABASE_ID")
+    notion_timeout_seconds: float = Field(default=20.0, alias="NOTION_TIMEOUT_SECONDS")
     notion_databases: dict[str, str] = Field(
-        default_factory=lambda: {
-            "default": "",
-            "ideas": "",
-            "bookmarks": "",
-            "fitness": "",
-            "travel": "",
-            "knowledge": "",
-            "spends": "",
-        },
+        default_factory=default_notion_databases,
         alias="NOTION_DATABASES",
     )
 
@@ -59,15 +54,7 @@ class Settings(BaseSettings):
     @classmethod
     def _parse_notion_databases(cls, value: Any) -> dict[str, str]:
         if value is None or value == "":
-            return {
-                "default": "",
-                "ideas": "",
-                "bookmarks": "",
-                "fitness": "",
-                "travel": "",
-                "knowledge": "",
-                "spends": "",
-            }
+            return default_notion_databases()
         if isinstance(value, str):
             parsed = json.loads(value)
             if not isinstance(parsed, dict):
@@ -79,8 +66,19 @@ class Settings(BaseSettings):
 
 
 def _normalize_notion_database_keys(raw: dict[Any, Any]) -> dict[str, str]:
-    """Normalize env keys so ``Ideas`` and ``ideas`` resolve to the same database."""
-    return {str(key).strip().casefold(): str(item).strip() for key, item in raw.items()}
+    """Canonicalize env keys onto the supported database set.
+
+    ``Ideas``, ``ideas`` and ``idea`` all land on the same entry, and every
+    supported key is always present (unset ones as ``""``) so a partial
+    ``NOTION_DATABASES`` cannot produce a missing-key lookup later. Unrecognised
+    keys are kept as-is: a workspace may carry databases we do not model yet.
+    """
+    normalized = default_notion_databases()
+    for key, item in raw.items():
+        canonical = NotionDatabaseKey.try_resolve(str(key))
+        name = canonical.value if canonical is not None else str(key).strip().casefold()
+        normalized[name] = str(item).strip()
+    return normalized
 
 
 @lru_cache(maxsize=1)

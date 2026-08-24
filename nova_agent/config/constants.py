@@ -102,6 +102,19 @@ CAPTURE_CALLBACK_HANDLER_NAME = "capture-callback-handler"
 CAPTURE_SUMMARY_MAX_LENGTH = 200
 CAPTURE_CONFIRMATION_MAX_LENGTH = 1000
 
+# Notion truncates rich_text and title payloads past this many characters per item.
+NOTION_RICH_TEXT_LIMIT = 2000
+# Title of a journal row: one UTC stamp per entry, sortable as plain text.
+NOTION_LOG_DATE_FORMAT = "%Y-%m-%d %H:%M:%S UTC"
+
+# Notion allows roughly three requests per second per integration and answers a
+# burst with HTTP 429. We pace requests to stay under that, and retry the 429s
+# and 5xxs we still earn when several handlers write at once.
+NOTION_MIN_REQUEST_INTERVAL_SECONDS = 0.34
+NOTION_MAX_ATTEMPTS = 3
+NOTION_RETRY_INITIAL_SECONDS = 0.5
+NOTION_RETRY_MAX_SECONDS = 8.0
+
 NOTES_HANDLER_NAME = "notes-handler"
 NOTES_CALLBACK_HANDLER_NAME = "notes-callback-handler"
 NOTES_SEARCH_MAX_RESULTS = 8

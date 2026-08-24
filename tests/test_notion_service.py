@@ -1,7 +1,11 @@
+import asyncio
+import time
 from datetime import datetime, timezone
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
+from notion_client.errors import APIErrorCode, APIResponseError
+from tenacity import wait_none
 
 from nova_agent.core.exceptions import ConfigurationError, NotionSchemaMismatchError
 from nova_agent.services.notes.notion import (
@@ -9,8 +13,34 @@ from nova_agent.services.notes.notion import (
     NotionService,
     _build_quick_notes_properties,
     _build_spends_properties,
+    _call_notion,
+    _is_retryable_notion_error,
+    _normalize_notion_id,
     notion_category_label,
 )
+
+
+@pytest.fixture
+def _no_retry_backoff() -> None:
+    """Keep retry semantics but skip the exponential sleeps."""
+    original = _call_notion.retry.wait
+    _call_notion.retry.wait = wait_none()
+    yield
+    _call_notion.retry.wait = original
+
+
+def _unthrottled(**kwargs) -> NotionService:
+    """A service that does not pace itself, so tests stay fast."""
+    kwargs.setdefault("api_key", "secret_test")
+    return NotionService(min_request_interval_seconds=0, **kwargs)
+
+
+def _api_error(status: int, code: str, message: str = "boom") -> APIResponseError:
+    return APIResponseError(
+        response=MagicMock(status_code=status),
+        message=message,
+        code=code,
+    )
 
 
 def test_notion_category_label_maps_known_categories() -> None:
@@ -284,3 +314,189 @@ def test_build_spends_properties_omits_note_when_empty() -> None:
 
     assert properties["Type"]["select"]["name"] == "Other"
     assert "Note" not in properties
+
+
+def test_retry_predicate_targets_rate_limits_and_server_faults() -> None:
+    assert _is_retryable_notion_error(_api_error(429, APIErrorCode.RateLimited)) is True
+    assert _is_retryable_notion_error(_api_error(502, "bad_gateway")) is True
+    assert _is_retryable_notion_error(_api_error(400, "validation_error")) is False
+    assert _is_retryable_notion_error(_api_error(404, "object_not_found")) is False
+    # A local timeout is the caller's latency budget, not a transient fault.
+    assert _is_retryable_notion_error(asyncio.TimeoutError()) is False
+
+
+@pytest.mark.asyncio
+async def test_create_note_retries_a_rate_limited_write(_no_retry_backoff: None) -> None:
+    client = MagicMock()
+    client.pages.create = AsyncMock(
+        side_effect=[
+            _api_error(429, APIErrorCode.RateLimited, "rate limited"),
+            {"id": "page-1"},
+        ]
+    )
+
+    service = _unthrottled(databases={"default": "db-quick-notes"})
+    service._client = client  # noqa: SLF001
+
+    saved = await service.create_note(title="Buy milk", category="default")
+
+    assert saved is True
+    assert client.pages.create.await_count == 2
+
+
+@pytest.mark.asyncio
+async def test_create_note_gives_up_after_the_attempt_budget(_no_retry_backoff: None) -> None:
+    client = MagicMock()
+    client.pages.create = AsyncMock(
+        side_effect=_api_error(503, "service_unavailable", "unavailable")
+    )
+
+    service = _unthrottled(databases={"default": "db-quick-notes"})
+    service._client = client  # noqa: SLF001
+
+    saved = await service.create_note(title="Buy milk", category="default")
+
+    assert saved is False
+    assert client.pages.create.await_count == 3
+
+
+@pytest.mark.asyncio
+async def test_validation_errors_are_not_retried(_no_retry_backoff: None) -> None:
+    client = MagicMock()
+    client.pages.create = AsyncMock(
+        side_effect=_api_error(400, "validation_error", "Type is not a property that exists.")
+    )
+
+    service = _unthrottled(databases={"default": "db-default", "spends": "db-spends"})
+    service._client = client  # noqa: SLF001
+
+    with pytest.raises(NotionSchemaMismatchError):
+        await service.create_note(
+            title="Spent 23 EUR",
+            category="spends",
+            amount=23.0,
+            currency="EUR",
+            place="Studenac",
+            expense_type="Grocery",
+        )
+
+    assert client.pages.create.await_count == 1
+
+
+@pytest.mark.asyncio
+async def test_throttle_paces_consecutive_requests() -> None:
+    service = NotionService(
+        api_key="secret_test",
+        databases={"default": "db-default"},
+        min_request_interval_seconds=0.05,
+    )
+
+    started = time.monotonic()
+    await service._throttle()  # noqa: SLF001
+    await service._throttle()  # noqa: SLF001
+    await service._throttle()  # noqa: SLF001
+    elapsed = time.monotonic() - started
+
+    assert elapsed >= 0.1
+
+
+@pytest.mark.asyncio
+async def test_throttle_is_disabled_when_interval_is_zero() -> None:
+    service = _unthrottled(databases={"default": "db-default"})
+
+    started = time.monotonic()
+    for _ in range(50):
+        await service._throttle()  # noqa: SLF001
+
+    assert time.monotonic() - started < 0.05
+
+
+def test_logs_database_is_never_a_note_destination() -> None:
+    service = _unthrottled(
+        databases={"default": "db-default", "logs": "db-logs"},
+        logs_database_id="",
+    )
+
+    assert service.logs_database_id == "db-logs"
+    assert service._resolve_database_id("logs") == "db-default"  # noqa: SLF001
+    assert service._unique_database_ids() == ["db-default"]  # noqa: SLF001
+
+
+def test_explicit_logs_database_id_wins_and_is_normalized() -> None:
+    service = _unthrottled(
+        databases={"default": "db-default"},
+        logs_database_id="3bc6ce400f9d80c8aad1e873d23924a2",
+    )
+
+    assert service.logs_database_id == "3bc6ce40-0f9d-80c8-aad1-e873d23924a2"
+
+
+@pytest.mark.asyncio
+async def test_write_error_log_posts_date_title_and_log_body() -> None:
+    client = MagicMock()
+    client.pages.create = AsyncMock(return_value={"id": "page-1"})
+
+    service = _unthrottled(databases={"default": "db-default"}, logs_database_id="db-logs")
+    service._client = client  # noqa: SLF001
+
+    written = await service.write_error_log(
+        "18:04:11 | ERROR | nova_agent.telegram.handlers | boom",
+        occurred_at=datetime(2026, 8, 24, 12, 30, 5, tzinfo=timezone.utc),
+    )
+
+    assert written is True
+    payload = client.pages.create.await_args.kwargs
+    assert payload["parent"] == {"database_id": "db-logs"}
+    assert payload["properties"]["Date"]["title"][0]["text"]["content"] == (
+        "2026-08-24 12:30:05 UTC"
+    )
+    assert payload["properties"]["Log"]["rich_text"][0]["text"]["content"].endswith("boom")
+
+
+@pytest.mark.asyncio
+async def test_write_error_log_is_a_no_op_without_a_logs_database() -> None:
+    client = MagicMock()
+    client.pages.create = AsyncMock(return_value={"id": "page-1"})
+
+    service = _unthrottled(databases={"default": "db-default"})
+    service._client = client  # noqa: SLF001
+
+    assert await service.write_error_log("boom") is False
+    client.pages.create.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_write_error_log_swallows_failures(_no_retry_backoff: None) -> None:
+    client = MagicMock()
+    client.pages.create = AsyncMock(side_effect=_api_error(429, APIErrorCode.RateLimited))
+
+    service = _unthrottled(databases={"default": "db-default"}, logs_database_id="db-logs")
+    service._client = client  # noqa: SLF001
+
+    # Must never raise: the caller is the logging handler.
+    assert await service.write_error_log("boom") is False
+    assert client.pages.create.await_count == 3
+
+
+@pytest.mark.asyncio
+async def test_write_error_log_substitutes_a_placeholder_for_blank_messages() -> None:
+    client = MagicMock()
+    client.pages.create = AsyncMock(return_value={"id": "page-1"})
+
+    service = _unthrottled(databases={"default": "db-default"}, logs_database_id="db-logs")
+    service._client = client  # noqa: SLF001
+
+    assert await service.write_error_log("   ") is True
+    properties = client.pages.create.await_args.kwargs["properties"]
+    assert properties["Log"]["rich_text"][0]["text"]["content"] == "(empty error log)"
+
+
+def test_normalize_notion_id_from_compact_form() -> None:
+    assert _normalize_notion_id("3bc6ce400f9d80c8aad1e873d23924a2") == (
+        "3bc6ce40-0f9d-80c8-aad1-e873d23924a2"
+    )
+
+
+def test_normalize_notion_id_keeps_dashed_form() -> None:
+    dashed = "3bc6ce40-0f9d-80c8-aad1-e873d23924a2"
+    assert _normalize_notion_id(dashed) == dashed

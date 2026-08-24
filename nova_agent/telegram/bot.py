@@ -1,4 +1,6 @@
 import logging
+from collections.abc import Callable, Coroutine
+from typing import Any
 from functools import partial
 
 from telegram import Update
@@ -25,9 +27,26 @@ async def on_error(update: object, context: ContextTypes.DEFAULT_TYPE) -> None:
         logger.exception("telegram_global_error unknown_update", exc_info=context.error)
 
 
-def build_telegram_app(settings: Settings, telegram_service: TelegramService) -> Application:
+def build_telegram_app(
+    settings: Settings,
+    telegram_service: TelegramService,
+    *,
+    post_init: Callable[[Application], Coroutine[Any, Any, None]] | None = None,
+    post_shutdown: Callable[[Application], Coroutine[Any, Any, None]] | None = None,
+) -> Application:
+    """Build the polling application.
+
+    ``post_init`` and ``post_shutdown`` are the only hooks that run with the
+    application's event loop alive, so anything loop-bound (background tasks,
+    async flushes) has to start and stop there rather than during composition.
+    """
     logger.info("building_telegram_application")
-    app = Application.builder().token(settings.telegram_bot_token).build()
+    builder = Application.builder().token(settings.telegram_bot_token)
+    if post_init is not None:
+        builder = builder.post_init(post_init)
+    if post_shutdown is not None:
+        builder = builder.post_shutdown(post_shutdown)
+    app = builder.build()
 
     app.add_handler(CommandHandler("start", on_start))
     app.add_handler(

@@ -1,9 +1,18 @@
 import asyncio
 import json
 import logging
-import threading
+from collections import deque
+from contextlib import suppress
 from contextvars import ContextVar
 from datetime import datetime, timezone
+from typing import Protocol, runtime_checkable
+
+# A Notion outage must never queue errors without bound; older records are the
+# ones we drop, because the newest failure is the one being investigated.
+ERROR_LOG_QUEUE_SIZE = 100
+ERROR_LOG_DRAIN_TIMEOUT_SECONDS = 5.0
+
+logger = logging.getLogger(__name__)
 
 
 request_id_var: ContextVar[str] = ContextVar("request_id", default="-")
@@ -91,42 +100,130 @@ class HumanFormatter(logging.Formatter):
         return rendered
 
 
-class NotionErrorLogHandler(logging.Handler):
-    """Fire-and-forget Notion persistence for ERROR+ records."""
+@runtime_checkable
+class ErrorLogWriter(Protocol):
+    """Durable sink for ERROR+ records. Implementations must not raise."""
 
-    def __init__(self, writer: object) -> None:
+    async def write_error_log(self, message: str) -> bool:
+        """Persist one formatted record. Returns ``True`` when it was stored."""
+        ...
+
+
+class QueuedErrorLogHandler(logging.Handler):
+    """Ships ERROR+ records to ``writer`` from a single task on the app loop.
+
+    ``emit`` is called on whatever thread logged the record - a python-telegram-bot
+    worker, the event loop, or the main thread during composition - so it only
+    formats the record and hands it to a bounded queue. It never blocks, never
+    performs I/O and never starts a thread, which is what makes a burst of errors
+    or a Notion outage harmless: the queue fills, the oldest entries are dropped,
+    and the bot keeps replying.
+
+    One consumer drains the queue in order on the application loop, so error rows
+    share the client and connection pool of every other Notion call instead of
+    each write standing up its own.
+
+    Records logged before ``start`` are buffered, so a failure during composition
+    still reaches the sink once the loop is running.
+    """
+
+    def __init__(
+        self,
+        writer: ErrorLogWriter,
+        *,
+        max_queue_size: int = ERROR_LOG_QUEUE_SIZE,
+    ) -> None:
         super().__init__(level=logging.ERROR)
+        self.setFormatter(HumanFormatter())
         self._writer = writer
-        self._formatter = HumanFormatter()
+        self._max_queue_size = max_queue_size
+        self._pending: deque[str] = deque(maxlen=max_queue_size)
+        self._queue: asyncio.Queue[str] | None = None
+        self._loop: asyncio.AbstractEventLoop | None = None
+        self._consumer: asyncio.Task[None] | None = None
+        self._dropped = 0
+
+    @property
+    def dropped_records(self) -> int:
+        return self._dropped
+
+    def start(self) -> None:
+        """Bind to the running loop and begin draining. Idempotent."""
+        if self._consumer is not None:
+            return
+
+        self._loop = asyncio.get_running_loop()
+        queue: asyncio.Queue[str] = asyncio.Queue(maxsize=self._max_queue_size)
+        self._queue = queue
+        self._consumer = self._loop.create_task(self._drain(queue), name="error-log-writer")
+        while self._pending:
+            self._offer(queue, self._pending.popleft())
+
+    async def aclose(self, timeout: float = ERROR_LOG_DRAIN_TIMEOUT_SECONDS) -> None:
+        """Flush what is queued, then stop the consumer. Safe to call twice."""
+        consumer, queue = self._consumer, self._queue
+        self._consumer = None
+        # Unbind the loop first so records logged from here on buffer instead of
+        # racing the drain we are about to await.
+        self._loop = None
+
+        if queue is not None:
+            # Records accepted while the loop was busy are still sitting in the
+            # loop's callback queue; one turn lets them reach ``queue``.
+            await asyncio.sleep(0)
+            with suppress(asyncio.TimeoutError):
+                await asyncio.wait_for(queue.join(), timeout=timeout)
+        self._queue = None
+        if consumer is not None:
+            consumer.cancel()
+            with suppress(asyncio.CancelledError):
+                await consumer
+        if self._dropped:
+            # Below this handler's own level, so it cannot feed itself.
+            logger.info("error_log_records_dropped count=%s", self._dropped)
 
     def emit(self, record: logging.LogRecord) -> None:
         try:
-            message = self._formatter.format(record)
-            thread = threading.Thread(
-                target=_write_notion_error_log_sync,
-                args=(self._writer, message),
-                daemon=True,
-                name="notion-error-log",
-            )
-            thread.start()
+            message = self.format(record)
         except Exception:  # pragma: no cover - logging must never raise
+            self.handleError(record)
             return
 
+        loop, queue = self._loop, self._queue
+        if loop is None or queue is None:
+            self._pending.append(message)
+            return
 
-def _write_notion_error_log_sync(writer: object, message: str) -> None:
-    try:
-        asyncio.run(writer.write(message))  # type: ignore[attr-defined]
-    except Exception:
-        return
+        try:
+            # Bind the message to the queue that was live when we accepted it, so
+            # a concurrent shutdown drains it instead of discarding it.
+            loop.call_soon_threadsafe(self._offer, queue, message)
+        except RuntimeError:
+            # The loop closed while shutting down; stderr already has the record.
+            self._dropped += 1
+
+    def _offer(self, queue: "asyncio.Queue[str]", message: str) -> None:
+        try:
+            queue.put_nowait(message)
+        except asyncio.QueueFull:
+            self._dropped += 1
+
+    async def _drain(self, queue: "asyncio.Queue[str]") -> None:
+        while True:
+            message = await queue.get()
+            try:
+                await self._writer.write_error_log(message)
+            except asyncio.CancelledError:
+                raise
+            except Exception:
+                # Debug, not error: reporting a failed error-write at ERROR would
+                # hand this handler its own failure to write, forever.
+                logger.debug("error_log_write_failed", exc_info=True)
+            finally:
+                queue.task_done()
 
 
-def configure_logging(
-    level: str = "INFO",
-    log_format: str = "human",
-    *,
-    notion_api_key: str = "",
-    notion_logs_database_id: str = "",
-) -> None:
+def configure_logging(level: str = "INFO", log_format: str = "human") -> None:
     handler = logging.StreamHandler()
     handler.addFilter(ContextFilter())
 
@@ -139,14 +236,16 @@ def configure_logging(
     root.handlers = [handler]
     root.setLevel(level.upper())
 
-    if notion_api_key.strip() and notion_logs_database_id.strip():
-        from nova_agent.services.logs.notion_error_log import NotionErrorLogWriter
-
-        notion_writer = NotionErrorLogWriter(
-            api_key=notion_api_key,
-            database_id=notion_logs_database_id,
-        )
-        root.addHandler(NotionErrorLogHandler(notion_writer))
-
     # Avoid leaking credentials from raw HTTP URLs in third-party logs.
     logging.getLogger("httpx").setLevel(logging.WARNING)
+
+
+def attach_error_log_handler(
+    writer: ErrorLogWriter,
+    *,
+    max_queue_size: int = ERROR_LOG_QUEUE_SIZE,
+) -> QueuedErrorLogHandler:
+    """Route ERROR+ records to ``writer``; call ``start`` once the loop is running."""
+    handler = QueuedErrorLogHandler(writer, max_queue_size=max_queue_size)
+    logging.getLogger().addHandler(handler)
+    return handler

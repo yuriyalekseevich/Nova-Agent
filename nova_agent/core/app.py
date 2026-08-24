@@ -1,10 +1,12 @@
 import logging
 
+from telegram.ext import Application
+
 from nova_agent.ai.providers.openai_provider import OpenAIProvider
 from nova_agent.ai.service import AIService
 from nova_agent.config.settings import get_settings
 from nova_agent.core.exceptions import ConfigurationError
-from nova_agent.core.logging import configure_logging
+from nova_agent.core.logging import attach_error_log_handler, configure_logging
 from nova_agent.models.callback import CallbackAction
 from nova_agent.models.intent import Intent
 from nova_agent.services.calendar.agenda_memory import LastAgendaStore
@@ -54,12 +56,7 @@ logger = logging.getLogger(__name__)
 
 def create_and_run_app() -> None:
     settings = get_settings()
-    configure_logging(
-        settings.log_level,
-        settings.log_format,
-        notion_api_key=settings.notion_api_key,
-        notion_logs_database_id=settings.notion_logs_database_id,
-    )
+    configure_logging(settings.log_level, settings.log_format)
     logger.debug(
         "configuration_loaded app_env=%s provider=%s",
         settings.app_env,
@@ -131,6 +128,14 @@ def create_and_run_app() -> None:
     )
 
     notes_service = create_notes_service(settings)
+    # ERROR+ records go to Notion through the same client as everything else, so
+    # they queue behind one rate limiter instead of racing note writes.
+    error_log_handler = (
+        attach_error_log_handler(notes_service) if notes_service.logs_database_id else None
+    )
+    if error_log_handler is None:
+        logger.info("notion_error_log_disabled reason=no_logs_database_configured")
+
     pending_note_deletions = PendingNoteDeletionStore(
         ttl_seconds=settings.calendar_confirmation_ttl_seconds
     )
@@ -272,7 +277,21 @@ def create_and_run_app() -> None:
         callback_router=callback_router,
     )
 
+    async def _start_background_tasks(_: Application) -> None:
+        if error_log_handler is not None:
+            error_log_handler.start()
+            logger.debug("notion_error_log_consumer_started")
+
+    async def _stop_background_tasks(_: Application) -> None:
+        if error_log_handler is not None:
+            await error_log_handler.aclose()
+
     logger.info("Starting %s in %s", settings.app_name, settings.app_env)
-    app = build_telegram_app(settings=settings, telegram_service=telegram_service)
+    app = build_telegram_app(
+        settings=settings,
+        telegram_service=telegram_service,
+        post_init=_start_background_tasks,
+        post_shutdown=_stop_background_tasks,
+    )
     logger.info("telegram_polling_start")
     app.run_polling()
