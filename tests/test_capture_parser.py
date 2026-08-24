@@ -5,7 +5,7 @@ import pytest
 
 from nova_agent.config.constants import CAPTURE_REQUEST_UNCLEAR_MESSAGE
 from nova_agent.core.exceptions import CaptureParsingError
-from nova_agent.models.capture import CaptureCategory
+from nova_agent.models.capture import CaptureCategory, NotionCategory
 from nova_agent.models.context import RequestContext
 from nova_agent.models.message import IncomingMessage
 from nova_agent.services.capture.parser import AICaptureRequestParser
@@ -61,6 +61,7 @@ async def test_parser_extracts_summary_date_category_and_confirmation() -> None:
     assert draft.suggested_category is CaptureCategory.NOTE
     assert "create a note" in draft.confirmation_text
     assert "suggested_category" in provider.calls[0][0]
+    assert "notion_category" in provider.calls[0][0]
     assert "confirmation_text" in provider.calls[0][0]
 
 
@@ -151,8 +152,7 @@ async def test_parser_builds_fallback_confirmation_when_missing() -> None:
         context=_context(),
     )
 
-    assert "Buy oat milk" in draft.confirmation_text
-    assert "Note, Reminder, or Event" in draft.confirmation_text
+    assert draft.confirmation_text == "Buy oat milk"
 
 
 @pytest.mark.asyncio
@@ -187,6 +187,75 @@ async def test_parser_rejects_empty_summary() -> None:
 
 
 @pytest.mark.asyncio
+async def test_parser_extracts_notion_category_from_model() -> None:
+    provider = _StubStructuredProvider(
+        "{"
+        '"is_capture_request": true, '
+        '"summary": "https://example.com/great-read", '
+        '"extracted_date": null, '
+        '"suggested_category": "note", '
+        '"notion_category": "bookmark", '
+        '"confirmation_text": "Save the bookmark?"'
+        "}"
+    )
+    parser = AICaptureRequestParser(provider=provider)
+
+    draft = await parser.parse(
+        message=IncomingMessage(user_id=1, chat_id=1, text="save this link"),
+        context=_context(),
+    )
+
+    assert draft.notion_category is NotionCategory.BOOKMARK
+
+
+@pytest.mark.asyncio
+async def test_parser_infers_bookmark_category_from_url_summary() -> None:
+    provider = _StubStructuredProvider(
+        "{"
+        '"is_capture_request": true, '
+        '"summary": "https://example.com/article", '
+        '"extracted_date": null, '
+        '"suggested_category": "note", '
+        '"confirmation_text": "Save the note?"'
+        "}"
+    )
+    parser = AICaptureRequestParser(provider=provider)
+
+    draft = await parser.parse(
+        message=IncomingMessage(user_id=1, chat_id=1, text="save this article"),
+        context=_context(),
+    )
+
+    assert draft.notion_category is NotionCategory.BOOKMARK
+
+
+@pytest.mark.asyncio
+async def test_parser_detects_ideas_table_from_user_message() -> None:
+    provider = _StubStructuredProvider(
+        "{"
+        '"is_capture_request": true, '
+        '"summary": "Buy ball on Friday", '
+        '"extracted_date": null, '
+        '"suggested_category": "note", '
+        '"notion_category": "default", '
+        '"confirmation_text": "Save the note?"'
+        "}"
+    )
+    parser = AICaptureRequestParser(provider=provider)
+
+    draft = await parser.parse(
+        message=IncomingMessage(
+            user_id=1,
+            chat_id=1,
+            text="i need to add new note to ideas table dont forget to buy ball on friday",
+        ),
+        context=_context(),
+    )
+
+    assert draft.notion_category is NotionCategory.IDEA
+
+
+@pytest.mark.asyncio
 async def test_parser_rejects_invalid_json() -> None:
     provider = _StubStructuredProvider("not-json")
     parser = AICaptureRequestParser(provider=provider)
@@ -196,3 +265,189 @@ async def test_parser_rejects_invalid_json() -> None:
             message=IncomingMessage(user_id=1, chat_id=1, text="remember this"),
             context=_context(),
         )
+
+
+@pytest.mark.asyncio
+async def test_parser_extracts_spend_fields_and_category() -> None:
+    provider = _StubStructuredProvider(
+        "{"
+        '"is_capture_request": true, '
+        '"summary": "Spent 23 EUR at Studenac market", '
+        '"extracted_date": null, '
+        '"suggested_category": "note", '
+        '"notion_category": "spends", '
+        '"amount": 23.0, '
+        '"currency": "EUR", '
+        '"place": "Studenac", '
+        '"expense_type": "Grocery", '
+        '"date": "2026-07-31T12:00:00+03:00", '
+        '"confirmation_text": "Save this expense?"'
+        "}"
+    )
+    parser = AICaptureRequestParser(provider=provider)
+
+    draft = await parser.parse(
+        message=IncomingMessage(
+            user_id=1,
+            chat_id=1,
+            text="was in market studenac and left there 23 euro",
+        ),
+        context=_context(),
+    )
+
+    assert draft.notion_category is NotionCategory.SPENDS
+    assert draft.amount == 23.0
+    assert draft.currency == "EUR"
+    assert draft.place == "Studenac"
+    assert draft.expense_type == "Grocery"
+    assert draft.extracted_date == datetime(2026, 7, 31, 12, 0, tzinfo=KYIV)
+
+
+@pytest.mark.asyncio
+async def test_parser_defaults_spend_currency_to_eur() -> None:
+    provider = _StubStructuredProvider(
+        "{"
+        '"is_capture_request": true, '
+        '"summary": "Spent 15 at market", '
+        '"suggested_category": "note", '
+        '"notion_category": "spends", '
+        '"amount": 15.0, '
+        '"place": "market", '
+        '"confirmation_text": "Save this expense?"'
+        "}"
+    )
+    parser = AICaptureRequestParser(provider=provider)
+
+    draft = await parser.parse(
+        message=IncomingMessage(user_id=1, chat_id=1, text="left there 15"),
+        context=_context(),
+    )
+
+    assert draft.currency == "EUR"
+    assert draft.extracted_date == datetime(2026, 7, 31, 12, 0, tzinfo=KYIV)
+
+
+@pytest.mark.asyncio
+async def test_parser_recovers_yesterday_when_model_returns_placeholder_date() -> None:
+    provider = _StubStructuredProvider(
+        "{"
+        '"is_capture_request": true, '
+        '"summary": "Spent 40 EUR at petrol station", '
+        '"suggested_category": "note", '
+        '"notion_category": "spends", '
+        '"amount": 40.0, '
+        '"currency": "EUR", '
+        '"place": "petrol station", '
+        '"date": "<yesterday local date at noon ISO>", '
+        '"confirmation_text": "Save this expense?"'
+        "}"
+    )
+    parser = AICaptureRequestParser(provider=provider)
+
+    draft = await parser.parse(
+        message=IncomingMessage(
+            user_id=1,
+            chat_id=1,
+            text="yesterday I spent 40 euro at the petrol station",
+        ),
+        context=_context(),
+    )
+
+    assert draft.extracted_date == datetime(2026, 7, 30, 12, 0, tzinfo=KYIV)
+
+
+@pytest.mark.asyncio
+async def test_parser_resolves_last_monday_for_spends() -> None:
+    provider = _StubStructuredProvider(
+        "{"
+        '"is_capture_request": true, '
+        '"summary": "Paid 15 EUR for lunch at Studenac", '
+        '"suggested_category": "note", '
+        '"notion_category": "spends", '
+        '"amount": 15.0, '
+        '"currency": "EUR", '
+        '"place": "Studenac", '
+        '"expense_type": "Grocery", '
+        '"confirmation_text": "Save this expense?"'
+        "}"
+    )
+    parser = AICaptureRequestParser(provider=provider)
+
+    draft = await parser.parse(
+        message=IncomingMessage(
+            user_id=1,
+            chat_id=1,
+            text="last monday I paid 15 euro for lunch at studenac",
+        ),
+        context=_context(),
+    )
+
+    assert draft.extracted_date == datetime(2026, 7, 27, 12, 0, tzinfo=KYIV)
+
+
+@pytest.mark.asyncio
+async def test_parser_snaps_model_noon_default_to_workday_start_without_clock_time() -> None:
+    provider = _StubStructuredProvider(
+        "{"
+        '"is_capture_request": true, '
+        '"summary": "Meeting with Atlet company on Monday", '
+        '"extracted_date": "2026-08-03T12:00:00+03:00", '
+        '"suggested_category": "ambiguous"'
+        "}"
+    )
+    parser = AICaptureRequestParser(provider=provider)
+
+    draft = await parser.parse(
+        message=IncomingMessage(
+            user_id=1,
+            chat_id=1,
+            text="Meeting with Atlet company on Monday",
+        ),
+        context=_context(),
+    )
+
+    assert draft.extracted_date == datetime(2026, 8, 3, 9, 0, tzinfo=KYIV)
+
+
+@pytest.mark.asyncio
+async def test_parser_resolves_next_monday_for_future_meeting() -> None:
+    provider = _StubStructuredProvider(
+        "{"
+        '"is_capture_request": true, '
+        '"summary": "Meeting with Atlet company on Monday", '
+        '"suggested_category": "ambiguous", '
+        '"confirmation_text": "Save this meeting?"'
+        "}"
+    )
+    parser = AICaptureRequestParser(provider=provider)
+
+    draft = await parser.parse(
+        message=IncomingMessage(
+            user_id=1,
+            chat_id=1,
+            text="I am planning to have a meeting with Atlet company on Monday",
+        ),
+        context=_context(),
+    )
+
+    assert draft.extracted_date == datetime(2026, 8, 3, 9, 0, tzinfo=KYIV)
+
+
+@pytest.mark.asyncio
+async def test_parser_infers_spends_from_expense_keywords() -> None:
+    provider = _StubStructuredProvider(
+        "{"
+        '"is_capture_request": true, '
+        '"summary": "Spent 30 on fuel", '
+        '"suggested_category": "note", '
+        '"confirmation_text": "Save this expense?"'
+        "}"
+    )
+    parser = AICaptureRequestParser(provider=provider)
+
+    draft = await parser.parse(
+        message=IncomingMessage(user_id=1, chat_id=1, text="I spent 30 euro on fuel"),
+        context=_context(),
+    )
+
+    assert draft.notion_category is NotionCategory.SPENDS

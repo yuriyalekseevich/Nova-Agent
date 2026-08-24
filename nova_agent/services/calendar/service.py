@@ -69,6 +69,26 @@ class CalendarService(Protocol):
         """Delete an existing event by Google Calendar event id."""
         ...
 
+    async def update_event(
+        self,
+        event_id: str,
+        summary: str,
+        start_time: datetime,
+        end_time: datetime,
+        description: str | None = None,
+    ) -> dict[str, Any]:
+        """Update an existing event and return the Google Calendar resource."""
+        ...
+
+    async def is_window_free_excluding(
+        self,
+        event_id: str,
+        start_time: datetime,
+        end_time: datetime,
+    ) -> bool:
+        """Return True when no other event overlaps ``[start_time, end_time)``."""
+        ...
+
     async def find_next_available_slot(
         self,
         start_time: datetime,
@@ -176,7 +196,12 @@ class GoogleCalendarService(CalendarService):
     async def check_availability(self, start_time: datetime, end_time: datetime) -> bool:
         """Return ``True`` when the calendar has no busy block inside the window."""
         _validate_window(start_time, end_time)
-        logger.info(
+        when_label = (
+            f"{start_time.strftime('%a %d %b %Y %H:%M')}–"
+            f"{end_time.strftime('%H:%M')} ({start_time.tzinfo})"
+        )
+        logger.info("🔍 [Google API] Checking availability for %s...", when_label)
+        logger.debug(
             "google_calendar_availability_check_started start=%s end=%s",
             start_time.isoformat(timespec="seconds"),
             end_time.isoformat(timespec="seconds"),
@@ -192,7 +217,7 @@ class GoogleCalendarService(CalendarService):
 
         busy_periods = self._extract_busy_periods(response)
         is_free = not busy_periods
-        logger.info("google_calendar_availability_check_finished is_free=%s", is_free)
+        logger.debug("google_calendar_availability_check_finished is_free=%s", is_free)
         return is_free
 
     async def create_event(
@@ -219,15 +244,26 @@ class GoogleCalendarService(CalendarService):
             body["description"] = description.strip()
 
         logger.info(
-            "google_calendar_event_create_started start=%s end=%s",
+            "📝 [Google API] Creating calendar event: %s (%s → %s).",
+            normalized_summary,
+            start_time.strftime("%a %d %b %Y %H:%M"),
+            end_time.strftime("%H:%M"),
+        )
+        logger.debug(
+            "google_calendar_event_create_started start=%s end=%s payload=%s",
             start_time.isoformat(timespec="seconds"),
             end_time.isoformat(timespec="seconds"),
+            body,
         )
         client = await self._get_client()
         event = await self._execute(
             lambda: client.events().insert(calendarId=self._calendar_id, body=body).execute()
         )
         logger.info(
+            "✅ [Success] Calendar event created. Event ID: %s.",
+            event.get("id"),
+        )
+        logger.debug(
             "google_calendar_event_create_finished event_id=%s html_link=%s",
             event.get("id"),
             event.get("htmlLink"),
@@ -251,7 +287,7 @@ class GoogleCalendarService(CalendarService):
         """Fetch events in the window, optionally narrowed by Google's free-text ``q``."""
         _validate_window(start_time, end_time)
         normalized_query = query.strip() if query is not None else ""
-        logger.info(
+        logger.debug(
             "google_calendar_events_find_started start=%s end=%s has_query=%s",
             start_time.isoformat(timespec="seconds"),
             end_time.isoformat(timespec="seconds"),
@@ -276,7 +312,7 @@ class GoogleCalendarService(CalendarService):
         events = [item for item in items if isinstance(item, dict)] if isinstance(items, list) else []
         if normalized_query:
             events = _filter_events_by_summary(events, normalized_query)
-        logger.info("google_calendar_events_find_finished count=%s", len(events))
+        logger.debug("google_calendar_events_find_finished count=%s", len(events))
         return events
 
     async def delete_event(self, event_id: str) -> None:
@@ -285,7 +321,8 @@ class GoogleCalendarService(CalendarService):
         if not normalized_id:
             raise ValueError("event_id must not be empty")
 
-        logger.info("google_calendar_event_delete_started")
+        logger.info("📝 [Google API] Deleting calendar event ID: %s.", normalized_id)
+        logger.debug("google_calendar_event_delete_started event_id=%s", normalized_id)
         client = await self._get_client()
 
         def _call() -> dict[str, Any]:
@@ -297,7 +334,85 @@ class GoogleCalendarService(CalendarService):
             return result if isinstance(result, dict) else {}
 
         await self._execute(_call)
-        logger.info("google_calendar_event_delete_finished")
+        logger.info("✅ [Success] Calendar event deleted. Event ID: %s.", normalized_id)
+        logger.debug("google_calendar_event_delete_finished event_id=%s", normalized_id)
+
+    async def update_event(
+        self,
+        event_id: str,
+        summary: str,
+        start_time: datetime,
+        end_time: datetime,
+        description: str | None = None,
+    ) -> dict[str, Any]:
+        """Update an existing event and return the Google Calendar event resource."""
+        normalized_id = event_id.strip()
+        normalized_summary = summary.strip()
+        if not normalized_id:
+            raise ValueError("event_id must not be empty")
+        if not normalized_summary:
+            raise ValueError("summary must not be empty")
+        if len(normalized_summary) > EVENT_SUMMARY_MAX_LENGTH:
+            raise ValueError(f"summary must be at most {EVENT_SUMMARY_MAX_LENGTH} characters")
+        _validate_window(start_time, end_time)
+
+        body: dict[str, Any] = {
+            "summary": normalized_summary,
+            "start": _build_event_time(start_time),
+            "end": _build_event_time(end_time),
+        }
+        if description and description.strip():
+            body["description"] = description.strip()
+
+        logger.info(
+            "📝 [Google API] Updating calendar event ID: %s → %s (%s → %s).",
+            normalized_id,
+            normalized_summary,
+            start_time.strftime("%a %d %b %Y %H:%M"),
+            end_time.strftime("%H:%M"),
+        )
+        logger.debug(
+            "google_calendar_event_update_started event_id=%s start=%s end=%s payload=%s",
+            normalized_id,
+            start_time.isoformat(timespec="seconds"),
+            end_time.isoformat(timespec="seconds"),
+            body,
+        )
+        client = await self._get_client()
+
+        def _call() -> dict[str, Any]:
+            return client.events().update(
+                calendarId=self._calendar_id,
+                eventId=normalized_id,
+                body=body,
+            ).execute()
+
+        event = await self._execute(_call)
+        logger.info(
+            "✅ [Success] Calendar event updated. Event ID: %s.",
+            normalized_id,
+        )
+        logger.debug("google_calendar_event_update_finished event_id=%s", normalized_id)
+        return event
+
+    async def is_window_free_excluding(
+        self,
+        event_id: str,
+        start_time: datetime,
+        end_time: datetime,
+    ) -> bool:
+        """Return True when no other calendar event overlaps the proposed window."""
+        _validate_window(start_time, end_time)
+        events = await self.find_events(start_time=start_time, end_time=end_time)
+        for item in events:
+            if str(item.get("id") or "").strip() == event_id.strip():
+                continue
+            busy_start, busy_end = _event_bounds(item)
+            if busy_start is None or busy_end is None:
+                continue
+            if start_time < busy_end and end_time > busy_start:
+                return False
+        return True
 
     async def find_next_available_slot(
         self,
@@ -353,7 +468,7 @@ class GoogleCalendarService(CalendarService):
         search_end = after + timedelta(days=search_days)
         query_end = search_end + duration
 
-        logger.info(
+        logger.debug(
             "google_calendar_available_slots_search_started after=%s duration_minutes=%s "
             "limit=%s step_minutes=%s working_hours_only=%s",
             after.isoformat(timespec="seconds"),
@@ -396,7 +511,7 @@ class GoogleCalendarService(CalendarService):
             candidate += step
 
         slots = working[:limit] if working_hours_only else (working + other)[:limit]
-        logger.info("google_calendar_available_slots_search_finished count=%s", len(slots))
+        logger.debug("google_calendar_available_slots_search_finished count=%s", len(slots))
         return slots
 
     async def _get_client(self) -> CalendarApiClient:
@@ -430,7 +545,7 @@ class GoogleCalendarService(CalendarService):
                 f"Invalid Google service account file: {self._credentials_path}"
             ) from exc
 
-        logger.info("google_calendar_client_built calendar_id=%s", self._calendar_id)
+        logger.debug("google_calendar_client_built calendar_id=%s", self._calendar_id)
         # cache_discovery=False avoids googleapiclient's on-disk discovery cache,
         # which is unwritable in read-only containers.
         return cast(
@@ -486,6 +601,34 @@ class GoogleCalendarService(CalendarService):
 
         busy = entry.get("busy")
         return list(busy) if isinstance(busy, list) else []
+
+
+def _event_bounds(event: dict[str, Any]) -> tuple[datetime | None, datetime | None]:
+    start_payload = event.get("start")
+    end_payload = event.get("end")
+    if not isinstance(start_payload, dict) or not isinstance(end_payload, dict):
+        return None, None
+
+    start = _parse_event_boundary(start_payload)
+    end = _parse_event_boundary(end_payload)
+    if end <= start:
+        end = start + timedelta(minutes=1)
+    return start, end
+
+
+def _parse_event_boundary(payload: dict[str, Any]) -> datetime:
+    date_time = payload.get("dateTime")
+    if isinstance(date_time, str) and date_time.strip():
+        text = date_time.strip()
+        if text.endswith(("Z", "z")):
+            text = f"{text[:-1]}+00:00"
+        return datetime.fromisoformat(text)
+
+    date_only = payload.get("date")
+    if isinstance(date_only, str) and date_only.strip():
+        return datetime.fromisoformat(f"{date_only.strip()}T00:00:00+00:00")
+
+    raise ValueError("event boundary missing dateTime/date")
 
 
 def _validate_window(start_time: datetime, end_time: datetime) -> None:

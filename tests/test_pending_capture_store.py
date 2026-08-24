@@ -40,6 +40,19 @@ def _build_store(
     return store, clock
 
 
+def test_find_active_returns_latest_pending_for_chat() -> None:
+    store, _ = _build_store()
+    first = store.reserve(draft=_build_draft("First"), user_id=USER_ID, chat_id=CHAT_ID)
+    second = store.reserve(draft=_build_draft("Second"), user_id=USER_ID, chat_id=CHAT_ID)
+
+    active = store.find_active(user_id=USER_ID, chat_id=CHAT_ID)
+
+    assert active is not None
+    assert active.token == second.token
+    assert active.draft.summary == "Second"
+    assert store.peek(token=first.token, user_id=USER_ID, chat_id=CHAT_ID) is None
+
+
 def test_reserve_returns_an_unguessable_token_and_tracks_the_draft() -> None:
     store, _ = _build_store()
 
@@ -48,6 +61,17 @@ def test_reserve_returns_an_unguessable_token_and_tracks_the_draft() -> None:
     assert TOKEN_PATTERN.match(pending.token)
     assert pending.expires_at == NOW + timedelta(seconds=900)
     assert store.pending_count == 1
+
+
+def test_reserve_replaces_previous_pending_for_same_chat() -> None:
+    store, _ = _build_store()
+    first = store.reserve(draft=_build_draft("First"), user_id=USER_ID, chat_id=CHAT_ID)
+    second = store.reserve(draft=_build_draft("Second"), user_id=USER_ID, chat_id=CHAT_ID)
+
+    assert store.pending_count == 1
+    assert store.find_active(user_id=USER_ID, chat_id=CHAT_ID) is not None
+    assert store.find_active(user_id=USER_ID, chat_id=CHAT_ID).token == second.token
+    assert store.peek(token=first.token, user_id=USER_ID, chat_id=CHAT_ID) is None
 
 
 def test_claim_returns_the_draft_to_its_owner() -> None:

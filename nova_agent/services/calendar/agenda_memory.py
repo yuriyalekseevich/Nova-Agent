@@ -74,7 +74,7 @@ class LastAgendaStore:
             expires_at=now + self._ttl,
         )
         self._entries[(user_id, chat_id)] = snapshot
-        logger.info(
+        logger.debug(
             "agenda_memory_remembered match_count=%s expires_at=%s",
             len(matches),
             snapshot.expires_at.isoformat(timespec="seconds"),
@@ -88,7 +88,7 @@ class LastAgendaStore:
             return None
         if snapshot.is_expired(self._clock()):
             del self._entries[key]
-            logger.info("agenda_memory_expired")
+            logger.debug("agenda_memory_expired")
             return None
         return snapshot
 

@@ -56,6 +56,7 @@ class PendingCaptureStore:
         now = self._clock()
         self._purge_expired(now)
         self._enforce_capacity()
+        self.discard_for_user(user_id, chat_id)
 
         pending = PendingCapture(
             token=secrets.token_urlsafe(TOKEN_BYTES),
@@ -119,6 +120,29 @@ class PendingCaptureStore:
     def discard(self, token: str) -> None:
         """Forget a token, whether or not it is still there."""
         self._entries.pop(token, None)
+
+    def find_active(self, user_id: int, chat_id: int) -> PendingCapture | None:
+        """Return the newest non-expired pending draft for this chat, if any."""
+        now = self._clock()
+        self._purge_expired(now)
+        matches = [
+            entry
+            for entry in self._entries.values()
+            if entry.belongs_to(user_id, chat_id) and not entry.is_expired(now)
+        ]
+        if not matches:
+            return None
+        return max(matches, key=lambda entry: entry.expires_at)
+
+    def discard_for_user(self, user_id: int, chat_id: int) -> None:
+        """Remove every pending draft owned by this chat."""
+        tokens = [
+            token
+            for token, entry in self._entries.items()
+            if entry.belongs_to(user_id, chat_id)
+        ]
+        for token in tokens:
+            del self._entries[token]
 
     def _purge_expired(self, now: datetime) -> None:
         expired = [token for token, entry in self._entries.items() if entry.is_expired(now)]

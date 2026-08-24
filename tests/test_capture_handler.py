@@ -6,12 +6,13 @@ import pytest
 from nova_agent.config.constants import (
     CAPTURE_EVENT_BUTTON_LABEL,
     CAPTURE_NOTE_BUTTON_LABEL,
+    CAPTURE_SPEND_BUTTON_LABEL,
     CAPTURE_REQUEST_UNCLEAR_MESSAGE,
     CAPTURE_TASK_BUTTON_LABEL,
 )
 from nova_agent.core.exceptions import CaptureParsingError
 from nova_agent.models.callback import CallbackAction, parse_callback_data
-from nova_agent.models.capture import CaptureCategory, CaptureDraft
+from nova_agent.models.capture import CaptureCategory, CaptureDraft, NotionCategory
 from nova_agent.models.context import RequestContext
 from nova_agent.models.message import IncomingMessage
 from nova_agent.services.capture.handlers import CaptureHandler
@@ -61,7 +62,7 @@ def _build_handler(
 
 
 @pytest.mark.asyncio
-async def test_handle_shows_confirmation_text_and_triage_buttons() -> None:
+async def test_handle_shows_preview_and_triage_buttons() -> None:
     handler, store = _build_handler()
 
     response = await handler.handle(
@@ -70,7 +71,9 @@ async def test_handle_shows_confirmation_text_and_triage_buttons() -> None:
     )
 
     assert "Ann's Birthday" in response.text
-    assert "How would you like me to store it" in response.text
+    assert "31 Jan 2027" in response.text
+    assert "How would you like" not in response.text
+    assert "Should I" not in response.text
     assert [button.label for button in response.buttons] == [
         CAPTURE_NOTE_BUTTON_LABEL,
         CAPTURE_TASK_BUTTON_LABEL,
@@ -110,7 +113,7 @@ async def test_handle_orders_task_button_first_for_task_category() -> None:
     )
 
     assert response.buttons[0].label == CAPTURE_TASK_BUTTON_LABEL
-    assert "create a reminder" in response.text
+    assert response.text == "Wish brother good luck"
 
 
 @pytest.mark.asyncio
@@ -137,3 +140,38 @@ async def test_handle_falls_back_to_default_unclear_message() -> None:
     )
 
     assert response.text == CAPTURE_REQUEST_UNCLEAR_MESSAGE
+
+
+@pytest.mark.asyncio
+async def test_handle_shows_spend_button_instead_of_triage_for_spends() -> None:
+    handler, store = _build_handler(
+        draft=CaptureDraft(
+            summary="Spent 40 EUR at petrol station",
+            suggested_category=CaptureCategory.NOTE,
+            notion_category=NotionCategory.SPENDS,
+            amount=40.0,
+            currency="EUR",
+            place="petrol station",
+            expense_type="Petrol",
+            confirmation_text=(
+                "I understood you spent 40 EUR at the petrol station yesterday. "
+                "Do you want to add it to Spends?"
+            ),
+        )
+    )
+
+    response = await handler.handle(
+        message=IncomingMessage(
+            user_id=USER_ID,
+            chat_id=CHAT_ID,
+            text="yesterday I spent 40 euro at the petrol station",
+        ),
+        context=_context(),
+    )
+
+    assert len(response.buttons) == 1
+    assert response.buttons[0].label == CAPTURE_SPEND_BUTTON_LABEL
+    assert response.text == "40 EUR @ petrol station"
+    callback = parse_callback_data(USER_ID, CHAT_ID, response.buttons[0].callback_data)
+    assert callback.action is CallbackAction.CAPTURE_SAVE_NOTE
+    assert store.pending_count == 1

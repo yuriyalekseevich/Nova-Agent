@@ -21,10 +21,10 @@ class TelegramService:
         self._callback_router = callback_router
 
     async def process_message(self, user_id: int, chat_id: int, text: str) -> AgentResponse:
-        logger.info("telegram_service_process_message_started")
+        logger.debug("telegram_service_process_message_started user_id=%s chat_id=%s", user_id, chat_id)
         message = IncomingMessage(user_id=user_id, chat_id=chat_id, text=text)
         response = await self._router.handle(message)
-        logger.info("telegram_service_process_message_finished provider=%s", response.provider)
+        logger.debug("telegram_service_process_message_finished provider=%s", response.provider)
         return response
 
     async def process_voice_message(
@@ -34,16 +34,24 @@ class TelegramService:
         audio_bytes: bytes,
         filename: str,
     ) -> AgentResponse | None:
-        logger.info("telegram_service_process_voice_started audio_bytes=%s", len(audio_bytes))
+        logger.debug(
+            "telegram_service_process_voice_started audio_bytes=%s filename=%s",
+            len(audio_bytes),
+            filename,
+        )
         transcript = await self._stt_service.transcribe_audio(
             audio_bytes=audio_bytes,
             filename=filename,
         )
         if not transcript:
-            logger.warning("telegram_service_process_voice_empty_transcript")
+            logger.warning(
+                "❌ [STT] Transcription failed or empty. audio_bytes=%s filename=%s",
+                len(audio_bytes),
+                filename,
+            )
             return None
 
-        logger.info("telegram_service_process_voice_transcribed transcript_chars=%s", len(transcript))
+        logger.info('💬 [Input] Text to process: "%s"', transcript)
         return await self.process_message(user_id=user_id, chat_id=chat_id, text=transcript)
 
     async def process_callback(
@@ -57,11 +65,11 @@ class TelegramService:
         Raises:
             InvalidCallbackDataError: the payload is stale, forged or unhandled.
         """
-        logger.info("telegram_service_process_callback_started")
+        logger.debug("telegram_service_process_callback_started callback_data=%s", callback_data)
         response = await self._callback_router.handle(
             user_id=user_id,
             chat_id=chat_id,
             callback_data=callback_data,
         )
-        logger.info("telegram_service_process_callback_finished provider=%s", response.provider)
+        logger.debug("telegram_service_process_callback_finished provider=%s", response.provider)
         return response

@@ -1,1 +1,1 @@
-"""Task integrations (Google Tasks, Apple Reminders)."""
+"""Task integrations (Google Tasks)."""

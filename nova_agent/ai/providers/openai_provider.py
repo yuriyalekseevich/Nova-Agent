@@ -24,7 +24,7 @@ class OpenAIProvider(AIProvider):
             masked_key = f"{raw_key[:6]}...{raw_key[-4:]} (length: {len(raw_key)})"
         else:
             masked_key = "EMPTY_OR_NONE"
-        logger.info("openai_provider_init_debug api_key_status=%s", masked_key)
+        logger.debug("openai_provider_init_debug api_key_status=%s", masked_key)
 
         self._client = AsyncOpenAI(
             api_key=settings.openai_api_key,
@@ -37,7 +37,7 @@ class OpenAIProvider(AIProvider):
 
     async def generate(self, message: IncomingMessage, context: RequestContext) -> str:
         try:
-            logger.info("openai_provider_request_started model=%s", self._settings.openai_model)
+            logger.debug("openai_provider_request_started model=%s", self._settings.openai_model)
             completion = await self._client.chat.completions.create(
                 model=self._settings.openai_model,
                 temperature=0.2,
@@ -47,7 +47,7 @@ class OpenAIProvider(AIProvider):
             if not content:
                 logger.warning("openai_provider_empty_content_fallback")
                 return HELLO_FALLBACK_RESPONSE
-            logger.info("openai_provider_request_finished response_chars=%s", len(content))
+            logger.debug("openai_provider_request_finished response_chars=%s", len(content))
             return content.strip()
         except Exception as exc:  # pragma: no cover - provider/network errors
             logger.exception("openai_provider_request_failed_fallback error=%s", str(exc))
@@ -60,7 +60,7 @@ class OpenAIProvider(AIProvider):
         the difference between "the model said no" and "the call never happened".
         """
         try:
-            logger.info("openai_provider_json_request_started model=%s", self._settings.openai_model)
+            logger.debug("openai_provider_json_request_started model=%s", self._settings.openai_model)
             completion = await self._client.chat.completions.create(
                 model=self._settings.openai_model,
                 temperature=0.0,
@@ -71,7 +71,12 @@ class OpenAIProvider(AIProvider):
                 ],
             )
         except Exception as exc:
-            logger.warning("openai_provider_json_request_failed error=%s", str(exc))
+            logger.error(
+                "❌ [OpenAI] JSON completion failed. model=%s user_prompt=%r error=%s",
+                self._settings.openai_model,
+                user_prompt,
+                exc,
+            )
             raise AIProviderError("OpenAI JSON completion failed") from exc
 
         content = completion.choices[0].message.content
@@ -79,7 +84,7 @@ class OpenAIProvider(AIProvider):
             logger.warning("openai_provider_json_empty_content")
             raise AIProviderError("OpenAI returned an empty JSON completion")
 
-        logger.info("openai_provider_json_request_finished response_chars=%s", len(content))
+        logger.debug("openai_provider_json_request_finished response_chars=%s", len(content))
         return content.strip()
 
     def _build_messages(

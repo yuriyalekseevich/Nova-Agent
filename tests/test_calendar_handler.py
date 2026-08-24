@@ -119,6 +119,35 @@ class _StubCalendarService:
         if self._error is not None:
             raise self._error
 
+    async def update_event(
+        self,
+        event_id: str,
+        summary: str,
+        start_time: datetime,
+        end_time: datetime,
+        description: str | None = None,
+    ) -> dict[str, Any]:
+        event = {
+            "id": event_id,
+            "summary": summary,
+            "start_time": start_time,
+            "end_time": end_time,
+            "description": description,
+        }
+        self.created_events.append(event)
+        if self._error is not None:
+            raise self._error
+        return event
+
+    async def is_window_free_excluding(
+        self,
+        event_id: str,
+        start_time: datetime,
+        end_time: datetime,
+    ) -> bool:
+        _ = event_id
+        return await self.check_availability(start_time, end_time)
+
     async def find_next_available_slot(
         self,
         start_time: datetime,
@@ -671,3 +700,82 @@ async def test_remove_it_uses_last_agenda_context() -> None:
 
     assert "Meeting with SARA" in response.text
     assert "Delete this from your calendar?" in response.text
+
+
+@pytest.mark.asyncio
+async def test_move_it_to_nine_after_agenda_updates_event_when_free() -> None:
+    day_start = datetime(2026, 8, 18, 0, 0, tzinfo=KYIV)
+    day_end = datetime(2026, 8, 18, 23, 59, tzinfo=KYIV)
+    list_request = ParsedCalendarRequest(
+        action=CalendarAction.LIST_EVENTS,
+        window=TimeWindow(start=day_start, end=day_end),
+    )
+    events = [
+        {
+            "id": "evt-atlet",
+            "summary": "Meeting with Atlet company on Monday",
+            "start": {"dateTime": "2026-08-18T12:00:00+02:00"},
+            "end": {"dateTime": "2026-08-18T13:00:00+02:00"},
+        }
+    ]
+    parser = _StubParser(
+        ParsedCalendarRequest(action=CalendarAction.UNSUPPORTED, clarification="unused")
+    )
+    handler, calendar_service, _ = _build_handler(list_request, events=events, is_free=True)
+    await _handle(handler, "meetings on Monday")
+
+    move_handler = CalendarHandler(
+        parser=parser,
+        calendar_service=calendar_service,
+        pending_events=PendingEventStore(),
+        pending_deletions=PendingDeletionStore(),
+        agenda_memory=handler._agenda_memory,
+    )
+    response = await move_handler.handle(
+        message=IncomingMessage(user_id=USER_ID, chat_id=CHAT_ID, text="move it to 9 am"),
+        context=_build_context(),
+    )
+
+    assert "Moved to" in response.text
+    assert "Meeting with Atlet company on Monday" in response.text
+    assert parser.calls == 0
+    assert len(calendar_service.created_events) == 1
+    updated = calendar_service.created_events[0]
+    assert updated["start_time"] == datetime(2026, 8, 18, 9, 0, tzinfo=KYIV)
+
+
+@pytest.mark.asyncio
+async def test_move_it_to_nine_after_agenda_reports_busy_slot() -> None:
+    day_start = datetime(2026, 8, 18, 0, 0, tzinfo=KYIV)
+    day_end = datetime(2026, 8, 18, 23, 59, tzinfo=KYIV)
+    list_request = ParsedCalendarRequest(
+        action=CalendarAction.LIST_EVENTS,
+        window=TimeWindow(start=day_start, end=day_end),
+    )
+    events = [
+        {
+            "id": "evt-atlet",
+            "summary": "Meeting with Atlet company on Monday",
+            "start": {"dateTime": "2026-08-18T12:00:00+02:00"},
+            "end": {"dateTime": "2026-08-18T13:00:00+02:00"},
+        }
+    ]
+    handler, calendar_service, _ = _build_handler(list_request, events=events, is_free=False)
+    await _handle(handler, "meetings on Monday")
+
+    move_handler = CalendarHandler(
+        parser=_StubParser(
+            ParsedCalendarRequest(action=CalendarAction.UNSUPPORTED, clarification="unused")
+        ),
+        calendar_service=calendar_service,
+        pending_events=PendingEventStore(),
+        pending_deletions=PendingDeletionStore(),
+        agenda_memory=handler._agenda_memory,
+    )
+    response = await move_handler.handle(
+        message=IncomingMessage(user_id=USER_ID, chat_id=CHAT_ID, text="перенеси на 9"),
+        context=_build_context(),
+    )
+
+    assert "already busy" in response.text
+    assert calendar_service.created_events == []

@@ -7,24 +7,34 @@ from nova_agent.models.message import IncomingMessage
 
 class IntentDetector:
     _greetings = frozenset({"hello", "hi"})
-    _expense_pattern = re.compile(r"\b(spent|expense|cost|paid)\b", re.IGNORECASE)
-    # Universal capture / triage: create note/task/reminder phrases before notes-manage
-    # so "add new note … for …" creates instead of searching.
-    # Bare "reminder(s)" is intentionally omitted so manage phrases can match later.
-    _capture_pattern = re.compile(
-        r"\b(remember|save this|note that|note this|don't forget|dont forget)\b"
-        r"|\b(add|create|save)\b.{0,40}\b(a |an |new )?(notes?|tasks?|todos?|reminders?)\b"
-        r"|\b(new note|new task|new todo|new reminder)\b"
-        r"|\b(remind me|i need a reminder|set a reminder)\b",
+    _task_capture_pattern = re.compile(
+        r"\b(remind me|i need a reminder|set a reminder|create reminder)\b"
+        r"|\b(add|create|save|set)\b.{0,40}\b(a |an |new )?(tasks?|todos?|reminders?)\b"
+        r"|\b(new task|new todo|new reminder)\b"
+        r"|\bi need (a |an )?(task|todo|reminder)\b"
+        r"|\b(add|create)\b.{0,40}\ba todo\b"
+        r"|напомн\w*|нагадай|не забудь",
         re.IGNORECASE,
     )
-    # Leftover task keywords → Capture (real Google Tasks only via triage buttons).
-    # "reminder(s)" manage routes separately; leftover "remind" still captures.
-    _task_pattern = re.compile(r"\b(tasks?|todos?|remind)\b", re.IGNORECASE)
-    # Plurals and agenda/appointment wording so "meetings tomorrow" / "my agenda"
-    # reach the calendar handler instead of falling through to generic chat.
+    _question_pattern = re.compile(
+        r"^(what|why|how|who|when|where|can you|could you|explain|tell me)\b",
+        re.IGNORECASE,
+    )
+    # Agenda / availability only — leftover "meeting" is capture, not calendar.
+    _calendar_query_pattern = re.compile(
+        r"\b(do i have|have i got|show|list|find|search|any|what'?s on|whats on|what is on)\b"
+        r".{0,80}\b(meetings?|events?|calendar|schedules?|agenda|appointments?)\b"
+        r"|\b(agenda|upcoming|am i free|free slots?|empty slots?|my calendar|my schedule)\b"
+        r"|\b(schedule|book)\b.{0,40}\b(a |an |new )?(meetings?|events?|appointments?)\b"
+        r"|\b(какие|покажи|есть ли|провер\w*|посмотри).{0,40}(встреч|событ|календар|расписан|митинг)"
+        r"|\b(что|какие)\s+(у меня|на\s|сегодня|завтра).{0,40}(по\s+)?(встреч|митинг|событ|календар|расписан)"
+        r"|свободн|слоты",
+        re.IGNORECASE,
+    )
+    # Plurals and agenda/appointment wording so leftover calendar vocabulary
+    # still reaches the calendar handler instead of generic chat.
     _event_pattern = re.compile(
-        r"\b(meetings?|events?|calendar|schedules?|agenda|appointments?|upcoming|slots?)\b"
+        r"\b(calendar|schedules?|agenda|upcoming|slots?)\b"
         r"|(\bam i free\b)|(\bfree slots?\b)|(\bempty slots?\b)",
         re.IGNORECASE,
     )
@@ -39,7 +49,9 @@ class IntentDetector:
     _calendar_followup_pattern = re.compile(
         r"^\s*(delete|remove|cancel)(\s|$)"
         r"|\b(delete|remove|cancel)\s+(it|this|that|them|all)\b"
-        r"|\b(move|reschedule|push|postpone)\b",
+        r"|\b(move|reschedule|push|postpone|shift)\b"
+        r"|\b(перенес|передвин|сдвин)\w*"
+        r"|\b(?:на|at|to)\s+\d{1,2}(?::\d{2})?\b",
         re.IGNORECASE,
     )
     # Find/list/delete existing Apple Notes ("do I have notes about…", "remove notes about…").
@@ -48,7 +60,10 @@ class IntentDetector:
         r"\bnotes?\b.{0,80}\b(about|on|regarding|for|with)\b"
         r"|\b(do i have|have i got|show|list|find|search|any)\b.{0,40}\bnotes?\b"
         r"|\b(delete|remove)\b.{0,80}\bnotes?\b"
-        r"|\bnotes?\b.{0,80}\b(delete|remove)\b",
+        r"|\bnotes?\b.{0,80}\b(delete|remove)\b"
+        r"|(покажи|найди|есть ли|какие).{0,40}заметк"
+        r"|(удали|удалить|убери).{0,40}заметк"
+        r"|заметк.{0,40}(удали|удалить)",
         re.IGNORECASE | re.DOTALL,
     )
     # Find/complete/delete/edit existing Apple Reminders — after capture create phrases.
@@ -60,7 +75,10 @@ class IntentDetector:
         r"|\b(do i have|have i got|do you see|see any|show|list|find|search|any)\b"
         r".{0,40}\breminders?\b"
         r"|\breminders?\b.{0,40}\b(overdue|in the past|past due)\b"
-        r"|\bmy reminders\b",
+        r"|\bmy reminders\b"
+        r"|(покажи|найди|есть ли).{0,40}напоминан"
+        r"|(удали|удалить|выполни|заверши).{0,40}напоминан"
+        r"|мои напоминания",
         re.IGNORECASE | re.DOTALL,
     )
     # Short follow-ups after a reminder list was shown ("delete it", "could you delete it?").
@@ -91,6 +109,16 @@ class IntentDetector:
         self._has_reminders_awaiting = has_reminders_awaiting
 
     def detect(self, message: IncomingMessage) -> Intent:
+        """Classify operational intents; content messages fall back to CHAT for legacy callers."""
+        operational = self.detect_operational(message)
+        return operational if operational is not None else Intent.CHAT
+
+    def detect_operational(self, message: IncomingMessage) -> Intent | None:
+        """Fast regex routing for greetings, manage flows, tasks, and calendar ops.
+
+        Returns ``None`` when the message should go through the LLM content classifier
+        (spends, calendar create, ideas, quick notes).
+        """
         text = message.text.strip()
         if text.lower() in self._greetings:
             return Intent.GREETING
@@ -99,20 +127,17 @@ class IntentDetector:
             and self._has_reminders_awaiting(message.user_id, message.chat_id)
         ):
             return Intent.MANAGE_REMINDERS
-        if self._expense_pattern.search(text):
-            return Intent.CREATE_EXPENSE
-        if self._capture_pattern.search(text):
-            return Intent.CAPTURE
         if self._notes_manage_pattern.search(text):
             return Intent.MANAGE_NOTES
         if self._reminders_manage_pattern.search(text):
             return Intent.MANAGE_REMINDERS
         if self._is_reminders_followup(message.user_id, message.chat_id, text):
             return Intent.MANAGE_REMINDERS
-        # Explicit task wording uses the same Note/Task/Event triage as capture.
-        if self._task_pattern.search(text):
+        if self._task_capture_pattern.search(text):
             return Intent.CAPTURE
-        if self._calendar_delete_pattern.search(text) or self._event_pattern.search(text):
+        if self._calendar_delete_pattern.search(text) or self._calendar_query_pattern.search(text):
+            return Intent.CREATE_EVENT
+        if self._event_pattern.search(text):
             return Intent.CREATE_EVENT
         if (
             self._has_calendar_context is not None
@@ -120,7 +145,9 @@ class IntentDetector:
             and self._calendar_followup_pattern.search(text)
         ):
             return Intent.CREATE_EVENT
-        return Intent.CHAT
+        if self._question_pattern.search(text):
+            return Intent.CHAT
+        return None
 
     def _is_reminders_followup(self, user_id: int, chat_id: int, text: str) -> bool:
         if self._has_reminders_context is None:

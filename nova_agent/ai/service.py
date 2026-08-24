@@ -13,7 +13,7 @@ class AIService:
         self._provider = provider
 
     async def ask(self, message: IncomingMessage, context: RequestContext) -> AgentResponse:
-        logger.info("ai_service_request_started provider=%s", self._provider.name)
+        logger.debug("ai_service_request_started provider=%s", self._provider.name)
         text = await self._provider.generate(message=message, context=context)
-        logger.info("ai_service_request_finished provider=%s", self._provider.name)
+        logger.debug("ai_service_request_finished provider=%s", self._provider.name)
         return AgentResponse(text=text, provider=self._provider.name)

@@ -9,14 +9,15 @@ from nova_agent.config.constants import (
     CAPTURE_EVENT_FAILED_MESSAGE,
     CAPTURE_EVENT_SAVED_MESSAGE,
     CAPTURE_NOTE_FAILED_MESSAGE,
+    CAPTURE_NOTE_SCHEMA_FAILED_MESSAGE,
     CAPTURE_NOTE_SAVED_MESSAGE,
     CAPTURE_TASK_FAILED_MESSAGE,
     CAPTURE_TASK_SAVED_MESSAGE,
     DEFAULT_EVENT_DURATION_MINUTES,
 )
-from nova_agent.core.exceptions import CalendarUnavailableError
+from nova_agent.core.exceptions import CalendarUnavailableError, NotionSchemaMismatchError
 from nova_agent.models.callback import CallbackAction, IncomingCallback
-from nova_agent.models.capture import CaptureDraft
+from nova_agent.models.capture import CaptureCategory, CaptureDraft, NotionCategory
 from nova_agent.models.calendar import TimeWindow
 from nova_agent.models.context import RequestContext
 from nova_agent.services.capture.handlers import CaptureCallbackHandler
@@ -30,48 +31,58 @@ OTHER_USER_ID = 99
 
 
 class _StubNotesService:
-    def __init__(self, succeed: bool = True) -> None:
+    def __init__(self, succeed: bool = True, schema_error: bool = False) -> None:
         self.succeed = succeed
-        self.calls: list[dict[str, str]] = []
+        self.schema_error = schema_error
+        self.calls: list[dict[str, Any]] = []
 
-    async def create_note(self, title: str, body: str = "") -> bool:
-        self.calls.append({"title": title, "body": body})
+    async def create_note(
+        self,
+        title: str,
+        body: str = "",
+        category: str = "default",
+        *,
+        amount: float | None = None,
+        currency: str | None = None,
+        place: str | None = None,
+        expense_type: str | None = None,
+        spend_date: datetime | None = None,
+        note: str | None = None,
+    ) -> bool:
+        if self.schema_error:
+            raise NotionSchemaMismatchError("missing columns")
+        self.calls.append(
+            {
+                "title": title,
+                "body": body,
+                "category": category,
+                "amount": amount,
+                "currency": currency,
+                "place": place,
+                "expense_type": expense_type,
+                "spend_date": spend_date,
+                "note": note,
+            }
+        )
         return self.succeed
 
+    async def find_notes(self, query: str, *, limit: int = 10) -> list:
+        _ = (query, limit)
+        return []
 
-class _StubRemindersService:
+    async def delete_note(self, note_id: str) -> bool:
+        _ = note_id
+        return True
+
+
+class _StubTasksService:
     def __init__(self, succeed: bool = True) -> None:
         self.succeed = succeed
         self.calls: list[dict[str, Any]] = []
 
-    async def create_reminder(self, title: str, due_date: datetime | None = None) -> bool:
+    async def create_task(self, title: str, due_date: datetime | None = None) -> bool:
         self.calls.append({"title": title, "due_date": due_date})
         return self.succeed
-
-    async def list_reminders(
-        self,
-        query: str | None = None,
-        *,
-        due_before: datetime | None = None,
-    ) -> list[dict[str, str]]:
-        _ = (query, due_before)
-        return []
-
-    async def complete_reminder(self, reminder_id: str) -> bool:
-        _ = reminder_id
-        return True
-
-    async def delete_reminder(self, reminder_id: str) -> bool:
-        _ = reminder_id
-        return True
-
-    async def update_reminder(self, reminder_id: str, new_title: str) -> bool:
-        _ = (reminder_id, new_title)
-        return True
-
-    async def update_reminder_due(self, reminder_id: str, due_date: datetime) -> bool:
-        _ = (reminder_id, due_date)
-        return True
 
 
 class _StubCalendarService:
@@ -129,8 +140,11 @@ class _StubCalendarService:
         duration_minutes: int,
         limit: int = 5,
         *,
+        search_days: int = 7,
+        skip_immediate: bool = True,
         working_hours_only: bool = False,
     ) -> list[TimeWindow]:
+        _ = (after, duration_minutes, limit, search_days, skip_immediate, working_hours_only)
         return []
 
 
@@ -147,14 +161,14 @@ def _build(
     summary: str = "Ann's Birthday",
     *,
     notes: _StubNotesService | None = None,
-    reminders: _StubRemindersService | None = None,
+    tasks: _StubTasksService | None = None,
     calendar: _StubCalendarService | None = None,
 ) -> tuple[
     CaptureCallbackHandler,
     PendingCaptureStore,
     str,
     _StubNotesService,
-    _StubRemindersService,
+    _StubTasksService,
     _StubCalendarService,
 ]:
     store = PendingCaptureStore()
@@ -168,15 +182,15 @@ def _build(
         chat_id=CHAT_ID,
     )
     notes_service = notes or _StubNotesService()
-    reminders_service = reminders or _StubRemindersService()
+    tasks_service = tasks or _StubTasksService()
     calendar_service = calendar or _StubCalendarService()
     handler = CaptureCallbackHandler(
         pending_captures=store,
         notes_service=notes_service,
-        reminders_service=reminders_service,
+        tasks_service=tasks_service,
         calendar_service=calendar_service,
     )
-    return handler, store, pending.token, notes_service, reminders_service, calendar_service
+    return handler, store, pending.token, notes_service, tasks_service, calendar_service
 
 
 def _callback(
@@ -189,7 +203,7 @@ def _callback(
 
 
 @pytest.mark.asyncio
-async def test_save_note_writes_to_apple_notes() -> None:
+async def test_save_note_writes_to_notion() -> None:
     handler, store, token, notes, _, _ = _build()
 
     response = await handler.handle(
@@ -197,8 +211,23 @@ async def test_save_note_writes_to_apple_notes() -> None:
         context=_context(),
     )
 
-    assert response.text == CAPTURE_NOTE_SAVED_MESSAGE.format(summary="Ann's Birthday")
-    assert notes.calls == [{"title": "Ann's Birthday", "body": ""}]
+    assert response.text == CAPTURE_NOTE_SAVED_MESSAGE.format(
+        summary="Ann's Birthday",
+        category_label="Default",
+    )
+    assert notes.calls == [
+        {
+            "title": "Ann's Birthday",
+            "body": "",
+            "category": "default",
+            "amount": None,
+            "currency": None,
+            "place": None,
+            "expense_type": None,
+            "spend_date": None,
+            "note": None,
+        }
+    ]
     assert store.pending_count == 0
 
 
@@ -217,8 +246,8 @@ async def test_save_note_reports_failure_without_restoring_token() -> None:
 
 
 @pytest.mark.asyncio
-async def test_save_task_writes_to_apple_reminders_with_due_date() -> None:
-    handler, store, token, _, reminders, _ = _build()
+async def test_save_task_writes_to_google_tasks_with_due_date() -> None:
+    handler, store, token, _, tasks, _ = _build()
 
     response = await handler.handle(
         callback=_callback(CallbackAction.CAPTURE_SAVE_TASK, token),
@@ -226,7 +255,7 @@ async def test_save_task_writes_to_apple_reminders_with_due_date() -> None:
     )
 
     assert response.text == CAPTURE_TASK_SAVED_MESSAGE.format(summary="Ann's Birthday")
-    assert reminders.calls == [
+    assert tasks.calls == [
         {"title": "Ann's Birthday", "due_date": datetime(2027, 1, 31, tzinfo=KYIV)}
     ]
     assert store.pending_count == 0
@@ -234,7 +263,7 @@ async def test_save_task_writes_to_apple_reminders_with_due_date() -> None:
 
 @pytest.mark.asyncio
 async def test_save_task_reports_failure() -> None:
-    handler, _, token, _, _, _ = _build(reminders=_StubRemindersService(succeed=False))
+    handler, _, token, _, _, _ = _build(tasks=_StubTasksService(succeed=False))
 
     response = await handler.handle(
         callback=_callback(CallbackAction.CAPTURE_SAVE_TASK, token),
@@ -257,7 +286,7 @@ async def test_save_event_writes_to_google_calendar() -> None:
     assert len(calendar.created) == 1
     created = calendar.created[0]
     assert created["summary"] == "Ann's Birthday"
-    assert created["start"] == datetime(2027, 1, 31, tzinfo=KYIV)
+    assert created["start"] == datetime(2027, 1, 31, 9, 0, tzinfo=KYIV)
     assert created["end"] == created["start"] + timedelta(minutes=DEFAULT_EVENT_DURATION_MINUTES)
     assert store.pending_count == 0
 
@@ -277,7 +306,7 @@ async def test_save_event_without_extracted_date_uses_session_now() -> None:
     handler = CaptureCallbackHandler(
         pending_captures=store,
         notes_service=_StubNotesService(),
-        reminders_service=_StubRemindersService(),
+        tasks_service=_StubTasksService(),
         calendar_service=calendar,
     )
 
@@ -326,3 +355,85 @@ async def test_bystander_cannot_save_note() -> None:
 
     assert response.text == CAPTURE_CONFIRMATION_EXPIRED_MESSAGE
     assert notes.calls == []
+
+
+@pytest.mark.asyncio
+async def test_save_spend_passes_structured_fields_to_notion() -> None:
+    store = PendingCaptureStore()
+    pending = store.reserve(
+        draft=CaptureDraft(
+            summary="Spent 23 EUR at Studenac market",
+            extracted_date=NOW,
+            suggested_category=CaptureCategory.NOTE,
+            notion_category=NotionCategory.SPENDS,
+            confirmation_text="Save this expense?",
+            amount=23.0,
+            currency="EUR",
+            place="Studenac",
+            expense_type="Grocery",
+            note="market",
+        ),
+        user_id=USER_ID,
+        chat_id=CHAT_ID,
+    )
+    notes = _StubNotesService()
+    handler = CaptureCallbackHandler(
+        pending_captures=store,
+        notes_service=notes,
+        tasks_service=_StubTasksService(),
+        calendar_service=_StubCalendarService(),
+    )
+
+    response = await handler.handle(
+        callback=_callback(CallbackAction.CAPTURE_SAVE_NOTE, pending.token),
+        context=_context(),
+    )
+
+    assert response.text == CAPTURE_NOTE_SAVED_MESSAGE.format(
+        summary="Studenac",
+        category_label="Spends",
+    )
+    assert notes.calls == [
+        {
+            "title": "Spent 23 EUR at Studenac market",
+            "body": "",
+            "category": "spends",
+            "amount": 23.0,
+            "currency": "EUR",
+            "place": "Studenac",
+            "expense_type": "Grocery",
+            "spend_date": NOW,
+            "note": "market",
+        }
+    ]
+
+
+@pytest.mark.asyncio
+async def test_save_spend_reports_schema_mismatch_without_crashing() -> None:
+    store = PendingCaptureStore()
+    pending = store.reserve(
+        draft=CaptureDraft(
+            summary="Spent 23 EUR at Studenac",
+            suggested_category=CaptureCategory.NOTE,
+            notion_category=NotionCategory.SPENDS,
+            confirmation_text="Save this expense?",
+            amount=23.0,
+            currency="EUR",
+            place="Studenac",
+        ),
+        user_id=USER_ID,
+        chat_id=CHAT_ID,
+    )
+    handler = CaptureCallbackHandler(
+        pending_captures=store,
+        notes_service=_StubNotesService(schema_error=True),
+        tasks_service=_StubTasksService(),
+        calendar_service=_StubCalendarService(),
+    )
+
+    response = await handler.handle(
+        callback=_callback(CallbackAction.CAPTURE_SAVE_NOTE, pending.token),
+        context=_context(),
+    )
+
+    assert response.text == CAPTURE_NOTE_SCHEMA_FAILED_MESSAGE

@@ -13,5 +13,6 @@ class GreetingHandler:
 
     async def handle(self, message: IncomingMessage, context: RequestContext) -> AgentResponse:
         _ = (message, context)
-        logger.info("greeting_handler_started")
+        logger.info("👋 [Greeting Handler] Sending welcome message.")
+        logger.debug("greeting_handler_started")
         return AgentResponse(text=GREETING_RESPONSE, provider="greeting-handler")

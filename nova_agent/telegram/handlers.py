@@ -37,23 +37,27 @@ async def on_text_message(
         update_id=update.update_id,
     )
 
-    logger.info("incoming_telegram_message")
+    logger.info("📥 [Telegram] Received text message from user.")
+    logger.info('💬 [Input] Text to process: "%s"', update.message.text)
     try:
         response = await telegram_service.process_message(
             user_id=update.effective_user.id,
             chat_id=update.effective_chat.id,
             text=update.message.text,
         )
-        logger.info("sending_telegram_reply buttons=%s", len(response.buttons))
+        logger.debug("sending_telegram_reply buttons=%s", len(response.buttons))
         await update.message.reply_text(
             response.text,
             reply_markup=build_reply_markup(
                 response.buttons, buttons_per_row=response.buttons_per_row
             ),
         )
-        logger.info("telegram_reply_sent")
+        logger.debug("telegram_reply_sent")
     except Exception:
-        logger.exception("telegram_message_processing_failed")
+        logger.exception(
+            '❌ [Telegram] Message processing failed. user_text="%s"',
+            update.message.text,
+        )
         await update.message.reply_text(
             "Sorry, I hit an internal error while processing your message."
         )
@@ -82,7 +86,11 @@ async def on_voice_message(
         update_id=update.update_id,
     )
 
-    logger.info("incoming_telegram_voice_message duration=%s", update.message.voice.duration)
+    duration = update.message.voice.duration
+    logger.info(
+        "📥 [Telegram] Received voice message from user (Duration: %s sec).",
+        duration,
+    )
     try:
         voice = update.message.voice
         telegram_file = await context.bot.get_file(voice.file_id)
@@ -95,22 +103,28 @@ async def on_voice_message(
         )
 
         if response is None:
-            logger.warning("telegram_voice_transcription_empty")
+            logger.warning(
+                "❌ [STT] Voice transcription returned empty text (duration=%s sec).",
+                duration,
+            )
             await update.message.reply_text(
                 "I could not transcribe that voice message. Please try speaking more clearly or send text."
             )
             return
 
-        logger.info("sending_telegram_reply_from_voice buttons=%s", len(response.buttons))
+        logger.debug("sending_telegram_reply_from_voice buttons=%s", len(response.buttons))
         await update.message.reply_text(
             response.text,
             reply_markup=build_reply_markup(
                 response.buttons, buttons_per_row=response.buttons_per_row
             ),
         )
-        logger.info("telegram_reply_sent_from_voice")
+        logger.debug("telegram_reply_sent_from_voice")
     except Exception:
-        logger.exception("telegram_voice_processing_failed")
+        logger.exception(
+            "❌ [Telegram] Voice processing failed. duration_sec=%s",
+            duration,
+        )
         await update.message.reply_text(
             "Sorry, I hit an internal error while processing your voice message."
         )
@@ -136,7 +150,7 @@ async def on_callback_query(
         update_id=update.update_id,
     )
 
-    logger.info("incoming_telegram_callback_query")
+    logger.debug("incoming_telegram_callback_query data=%s", query.data)
     answered = False
     try:
         response = await telegram_service.process_callback(
@@ -156,7 +170,7 @@ async def on_callback_query(
             await _replace_message(
                 query=query, chat_id=chat_id, bot=context.bot, response=response
             )
-        logger.info(
+        logger.debug(
             "telegram_callback_applied provider=%s update_message=%s toast=%s",
             response.provider,
             response.update_message,
@@ -164,11 +178,14 @@ async def on_callback_query(
         )
     except InvalidCallbackDataError:
         # A stale keyboard from an older process, or a payload we never issued.
-        logger.warning("telegram_callback_unroutable")
+        logger.warning("telegram_callback_unroutable callback_data=%r", query.data)
         if not answered:
             await query.answer()
     except Exception:
-        logger.exception("telegram_callback_processing_failed")
+        logger.exception(
+            "❌ [Telegram] Callback processing failed. callback_data=%r",
+            query.data,
+        )
         if not answered:
             await query.answer()
         await _notify_callback_failure(query)
@@ -192,7 +209,7 @@ async def _replace_message(
 
     if query.message is None:
         # Telegram hides messages it considers inaccessible; still answer the user.
-        logger.info("telegram_callback_message_inaccessible_sending_new")
+        logger.debug("telegram_callback_message_inaccessible_sending_new")
         await bot.send_message(chat_id=chat_id, text=response.text, reply_markup=markup)
         return
 
@@ -200,7 +217,7 @@ async def _replace_message(
         await query.edit_message_text(text=response.text, reply_markup=markup)
     except BadRequest as exc:
         if "not modified" in str(exc).lower():
-            logger.info("telegram_callback_message_unchanged")
+            logger.debug("telegram_callback_message_unchanged")
             return
         raise
 

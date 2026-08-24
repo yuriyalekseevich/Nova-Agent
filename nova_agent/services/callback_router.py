@@ -31,12 +31,12 @@ class CallbackRouterService:
             InvalidCallbackDataError: the payload is malformed or has no handler.
         """
         callback = parse_callback_data(user_id=user_id, chat_id=chat_id, data=callback_data)
-        logger.info("callback_router_parsed action=%s", callback.action.value)
+        logger.debug("callback_router_parsed action=%s", callback.action.value)
 
         handler = self._handler_registry.resolve(callback.action)
         if handler is None:
             raise InvalidCallbackDataError(f"No handler registered for '{callback.action.value}'")
 
         context = await self._context_service.build_context_for(user_id=user_id, chat_id=chat_id)
-        logger.info("callback_router_route handler=%s", type(handler).__name__)
+        logger.debug("callback_router_route handler=%s", type(handler).__name__)
         return await handler.handle(callback=callback, context=context)

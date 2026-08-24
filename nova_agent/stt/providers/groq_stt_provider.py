@@ -39,7 +39,7 @@ class GroqSttProvider(BaseSttProvider):
                 temp_path = tmp.name
 
             with open(temp_path, "rb") as file_handle:
-                logger.info(
+                logger.debug(
                     "stt_provider_transcription_started provider=%s model=%s timeout=%s",
                     self.name,
                     self._model,
@@ -53,20 +53,37 @@ class GroqSttProvider(BaseSttProvider):
 
             transcript = (getattr(result, "text", "") or "").strip()
             if not transcript:
-                logger.warning("stt_provider_empty_transcript provider=%s", self.name)
+                logger.warning(
+                    "stt_provider_empty_transcript provider=%s model=%s audio_bytes=%s",
+                    self.name,
+                    self._model,
+                    len(audio_bytes),
+                )
                 return None
 
-            logger.info(
+            logger.debug(
                 "stt_provider_transcription_finished provider=%s transcript_chars=%s",
                 self.name,
                 len(transcript),
             )
             return transcript
         except (asyncio.TimeoutError, APITimeoutError):
-            logger.warning("stt_provider_timeout provider=%s", self.name)
+            logger.error(
+                "❌ [STT] Transcription timed out. provider=%s model=%s timeout=%s audio_bytes=%s",
+                self.name,
+                self._model,
+                self._timeout_seconds,
+                len(audio_bytes),
+            )
             return None
         except Exception as exc:  # pragma: no cover - provider/network errors
-            logger.exception("stt_provider_failed provider=%s error=%s", self.name, str(exc))
+            logger.exception(
+                "❌ [STT] Transcription failed. provider=%s model=%s audio_bytes=%s error=%s",
+                self.name,
+                self._model,
+                len(audio_bytes),
+                str(exc),
+            )
             return None
         finally:
             if temp_path:

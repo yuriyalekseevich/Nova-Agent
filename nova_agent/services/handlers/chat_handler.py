@@ -15,5 +15,6 @@ class ChatHandler:
         self._ai_service = ai_service
 
     async def handle(self, message: IncomingMessage, context: RequestContext) -> AgentResponse:
-        logger.info("chat_handler_started")
+        logger.info("💬 [Chat Handler] Generating conversational reply...")
+        logger.debug("chat_handler_started user_text=%r", message.text)
         return await self._ai_service.ask(message=message, context=context)

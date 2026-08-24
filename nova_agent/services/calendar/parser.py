@@ -1,6 +1,7 @@
 import json
 import logging
-from datetime import datetime, timedelta
+import re
+from datetime import date, datetime, timedelta
 from typing import Protocol
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
@@ -27,6 +28,21 @@ from nova_agent.models.message import IncomingMessage
 logger = logging.getLogger(__name__)
 
 _JSON_FENCE = "```"
+
+# Agenda / list-events phrasing (EN/RU/UK) — same intent as "do I have meetings on Saturday?"
+_LIST_EVENTS_QUERY = re.compile(
+    r"\b(do i have|have i got|show|list|find|search|any|what'?s on|whats on|what is on)\b"
+    r".{0,80}\b(meetings?|events?|calendar|schedules?|agenda|appointments?|митинг\w*|встреч\w*)\b"
+    r"|\b(agenda|upcoming|my calendar|my schedule)\b"
+    r"|\b(какие|покажи|есть ли|провер\w*|посмотри).{0,60}(встреч|митинг|событ|календар)\w*"
+    r"|\b(есть ли|do i have)\b.{0,60}\b(meetings?|митинг\w*|встреч\w*)\b",
+    re.IGNORECASE,
+)
+
+_DAY_OFFSET_MARKERS: tuple[tuple[int, tuple[str, ...]], ...] = (
+    (0, ("today", "сегодня", "сьогодні", "segodnia")),
+    (1, ("tomorrow", "завтра", "zavtra")),
+)
 
 
 class CalendarRequestParser(Protocol):
@@ -86,15 +102,23 @@ class AICalendarRequestParser:
         message: IncomingMessage,
         context: RequestContext,
     ) -> ParsedCalendarRequest:
-        logger.info("calendar_parser_started provider=%s", self._provider.name)
+        fast_list = _try_fast_list_events(message.text, context)
+        if fast_list is not None:
+            logger.debug(
+                "calendar_parser_fast_list_events day=%s",
+                fast_list.window.start.date() if fast_list.window else None,
+            )
+            return fast_list
+
+        logger.debug("calendar_parser_started provider=%s", self._provider.name)
         raw_reply = await self._provider.complete_json(
             system_prompt=build_calendar_extraction_prompt(context.to_prompt_variables()),
             user_prompt=message.text,
         )
 
         extraction = self._load(raw_reply)
-        request = self._to_request(extraction, context)
-        logger.info("calendar_parser_finished action=%s", request.action.value)
+        request = self._to_request(extraction, context, message.text)
+        logger.debug("calendar_parser_finished action=%s", request.action.value)
         return request
 
     def _load(self, raw_reply: str) -> _RawExtraction:
@@ -115,6 +139,7 @@ class AICalendarRequestParser:
         self,
         extraction: _RawExtraction,
         context: RequestContext,
+        message_text: str,
     ) -> ParsedCalendarRequest:
         action = _parse_action(extraction.action)
         tzinfo = _resolve_timezone(context.timezone)
@@ -124,7 +149,7 @@ class AICalendarRequestParser:
         if action is CalendarAction.CHECK_AVAILABILITY:
             return self._build_availability_request(extraction, tzinfo)
         if action is CalendarAction.LIST_EVENTS:
-            return self._build_list_request(extraction, tzinfo)
+            return self._build_list_request(extraction, tzinfo, context, message_text)
         if action is CalendarAction.FIND_SLOTS:
             return self._build_find_slots_request(extraction, tzinfo, context)
         if action is CalendarAction.DELETE_EVENT:
@@ -138,7 +163,7 @@ class AICalendarRequestParser:
     ) -> ParsedCalendarRequest:
         summary = (extraction.summary or "").strip()
         if not summary or not extraction.start:
-            logger.info("calendar_parser_incomplete_event_request")
+            logger.debug("calendar_parser_incomplete_event_request")
             return _unsupported(extraction.clarification)
 
         window = self._build_window(extraction, tzinfo)
@@ -156,7 +181,7 @@ class AICalendarRequestParser:
         tzinfo: ZoneInfo,
     ) -> ParsedCalendarRequest:
         if not extraction.start:
-            logger.info("calendar_parser_incomplete_availability_request")
+            logger.debug("calendar_parser_incomplete_availability_request")
             return _unsupported(extraction.clarification)
 
         return ParsedCalendarRequest(
@@ -168,21 +193,26 @@ class AICalendarRequestParser:
         self,
         extraction: _RawExtraction,
         tzinfo: ZoneInfo,
+        context: RequestContext,
+        message_text: str,
     ) -> ParsedCalendarRequest:
         if not extraction.start:
-            logger.info("calendar_parser_incomplete_list_request")
+            logger.debug("calendar_parser_incomplete_list_request")
             return _unsupported(extraction.clarification)
 
-        start = _parse_datetime(extraction.start, tzinfo)
-        end = _parse_datetime(extraction.end, tzinfo) if extraction.end else None
-        if end is None or end <= start:
-            # Agenda queries are day-scoped; fill a missing/invalid end with local 23:59.
-            end = start.replace(hour=23, minute=59, second=0, microsecond=0)
-            if end <= start:
-                end = start + self._default_duration
+        start = _reanchor_datetime(_parse_datetime(extraction.start, tzinfo), context)
+        text_day = _resolve_weekday_from_text(message_text, context.current_datetime, tzinfo)
+        if text_day is not None:
+            local = start.astimezone(tzinfo)
+            start = start.replace(
+                year=text_day.year,
+                month=text_day.month,
+                day=text_day.day,
+                tzinfo=local.tzinfo,
+            )
 
         try:
-            window = TimeWindow(start=start, end=end)
+            window = _full_local_day_window(start, tzinfo)
         except ValidationError as exc:
             raise EventParsingError("Extracted time window is invalid") from exc
 
@@ -231,7 +261,7 @@ class AICalendarRequestParser:
                     window=_optional_anchored_window(extraction, tzinfo, context, self._default_duration),
                     delete_all=False,
                 )
-            logger.info("calendar_parser_incomplete_delete_request")
+            logger.debug("calendar_parser_incomplete_delete_request")
             return _unsupported(extraction.clarification)
 
         window = _optional_anchored_window(extraction, tzinfo, context, self._default_duration)
@@ -255,6 +285,136 @@ class AICalendarRequestParser:
             return TimeWindow(start=start, end=end)
         except ValidationError as exc:
             raise EventParsingError("Extracted time window is invalid") from exc
+
+
+def _full_local_day_window(anchor: datetime, tzinfo: ZoneInfo) -> TimeWindow:
+    """Agenda queries always span the full local calendar day of interest."""
+    local = anchor.astimezone(tzinfo)
+    day = local.date()
+    day_start = datetime(day.year, day.month, day.day, 0, 0, 0, tzinfo=tzinfo)
+    day_end = datetime(day.year, day.month, day.day, 23, 59, 59, tzinfo=tzinfo)
+    return TimeWindow(start=day_start, end=day_end)
+
+
+_WEEKDAY_ALIASES: dict[str, int] = {
+    "monday": 0,
+    "mon": 0,
+    "понедельник": 0,
+    "понеділок": 0,
+    "tuesday": 1,
+    "tue": 1,
+    "tues": 1,
+    "вторник": 1,
+    "вівторок": 1,
+    "wednesday": 2,
+    "wed": 2,
+    "среда": 2,
+    "середа": 2,
+    "thursday": 3,
+    "thu": 3,
+    "thurs": 3,
+    "четверг": 3,
+    "четвер": 3,
+    "friday": 4,
+    "fri": 4,
+    "пятница": 4,
+    "п'ятниця": 4,
+    "saturday": 5,
+    "sat": 5,
+    "суббота": 5,
+    "субботу": 5,
+    "субботе": 5,
+    "субботой": 5,
+    "субота": 5,
+    "sunday": 6,
+    "sun": 6,
+    "воскресенье": 6,
+    "неделя": 6,
+    "неділя": 6,
+}
+
+
+# Inflected RU/UK weekday forms the exact-alias map may miss (e.g. «в субботу»).
+_WEEKDAY_STEM_PATTERNS: tuple[tuple[str, int], ...] = (
+    (r"понедельник\w*|понеділ\w*", 0),
+    (r"вторник\w*|вівтор\w*", 1),
+    (r"сред\w*|середа\w*", 2),
+    (r"четверг\w*|четвер\w*", 3),
+    (r"пятниц\w*|п.?ятниц\w*", 4),
+    (r"суббот\w*|субот\w*", 5),
+    (r"воскресен\w*|недел\w*|неділ\w*", 6),
+)
+
+
+def _try_fast_list_events(message_text: str, context: RequestContext) -> ParsedCalendarRequest | None:
+    """Resolve obvious agenda questions locally — no LLM, EN/RU/UK equivalent phrasing."""
+    if not _LIST_EVENTS_QUERY.search(message_text):
+        return None
+
+    tzinfo = _resolve_timezone(context.timezone)
+    anchor = context.current_datetime
+    target_day = _resolve_weekday_from_text(message_text, anchor, tzinfo)
+    if target_day is None:
+        target_day = _resolve_day_offset_from_text(message_text, anchor, tzinfo)
+    if target_day is None:
+        return None
+
+    day_start = datetime(target_day.year, target_day.month, target_day.day, 0, 0, 0, tzinfo=tzinfo)
+    try:
+        window = _full_local_day_window(day_start, tzinfo)
+    except ValidationError:
+        return None
+    return ParsedCalendarRequest(action=CalendarAction.LIST_EVENTS, window=window)
+
+
+def _resolve_day_offset_from_text(text: str, anchor: datetime, tzinfo: ZoneInfo) -> date | None:
+    lowered = text.casefold()
+    anchor_date = anchor.astimezone(tzinfo).date()
+    for offset, markers in _DAY_OFFSET_MARKERS:
+        if any(marker in lowered for marker in markers):
+            return anchor_date + timedelta(days=offset)
+    return None
+
+
+def _resolve_weekday_from_text(
+    text: str,
+    anchor: datetime,
+    tzinfo: ZoneInfo,
+) -> date | None:
+    lowered = text.casefold()
+    modifier = "next"
+    if any(marker in lowered for marker in ("this ", "этот ", "эту ", "это ", "цей ", "ця ")):
+        modifier = "this"
+    elif any(marker in lowered for marker in ("next ", "следующ", "наступн")):
+        modifier = "next"
+
+    for alias, weekday in sorted(_WEEKDAY_ALIASES.items(), key=lambda item: len(item[0]), reverse=True):
+        if re.search(rf"(?<![\w-]){re.escape(alias)}(?![\w-])", lowered):
+            anchor_date = anchor.astimezone(tzinfo).date()
+            return _date_for_weekday(anchor_date, weekday, modifier=modifier)
+
+    for pattern, weekday in _WEEKDAY_STEM_PATTERNS:
+        if re.search(rf"(?<![\w-]){pattern}(?![\w-])", lowered):
+            anchor_date = anchor.astimezone(tzinfo).date()
+            return _date_for_weekday(anchor_date, weekday, modifier=modifier)
+    return None
+
+
+def _date_for_weekday(anchor: date, weekday: int, *, modifier: str) -> date:
+    current_weekday = anchor.weekday()
+    if modifier == "next":
+        days_ahead = (weekday - current_weekday) % 7
+        if days_ahead == 0:
+            days_ahead = 7
+        return anchor + timedelta(days=days_ahead)
+    if modifier == "this":
+        days_back = (current_weekday - weekday) % 7
+        return anchor - timedelta(days=days_back)
+
+    days_back = (current_weekday - weekday) % 7
+    if days_back == 0:
+        days_back = 7
+    return anchor - timedelta(days=days_back)
 
 
 def _parse_action(value: str) -> CalendarAction:
@@ -343,7 +503,7 @@ def _reanchor_datetime(value: datetime, context: RequestContext) -> datetime:
             candidate = candidate.replace(year=now.year + 1)
         except ValueError:
             candidate = candidate.replace(year=now.year + 1, day=28)
-    logger.info(
+    logger.debug(
         "calendar_parser_reanchored_datetime from=%s to=%s",
         value.isoformat(timespec="seconds"),
         candidate.isoformat(timespec="seconds"),

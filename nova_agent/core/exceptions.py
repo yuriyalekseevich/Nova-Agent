@@ -22,6 +22,10 @@ class CaptureParsingError(NovaAgentError):
     """Raised when a model reply cannot be turned into a capture draft."""
 
 
+class DomainParsingError(NovaAgentError):
+    """Raised when a domain-specific parser cannot interpret the user message."""
+
+
 class CalendarError(NovaAgentError):
     """Base error for the calendar integration."""
 
@@ -32,3 +36,7 @@ class CalendarUnavailableError(CalendarError):
 
 class InvalidCallbackDataError(NovaAgentError):
     """Raised when inline-keyboard callback data cannot be routed."""
+
+
+class NotionSchemaMismatchError(NovaAgentError):
+    """Raised when a Notion database is missing expected properties for a category."""

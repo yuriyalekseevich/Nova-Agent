@@ -19,6 +19,18 @@ class CaptureCategory(StrEnum):
     AMBIGUOUS = "ambiguous"
 
 
+class NotionCategory(StrEnum):
+    """Target Notion database category when the user saves a note."""
+
+    DEFAULT = "default"
+    IDEA = "idea"
+    BOOKMARK = "bookmark"
+    FITNESS = "fitness"
+    TRAVEL = "travel"
+    KNOWLEDGE = "knowledge"
+    SPENDS = "spends"
+
+
 class CaptureDraft(BaseModel):
     """Core information the user asked us to remember, before triage.
 
@@ -35,7 +47,13 @@ class CaptureDraft(BaseModel):
     summary: str = Field(min_length=1, max_length=CAPTURE_SUMMARY_MAX_LENGTH)
     extracted_date: datetime | None = None
     suggested_category: CaptureCategory = CaptureCategory.AMBIGUOUS
+    notion_category: NotionCategory = NotionCategory.DEFAULT
     confirmation_text: str = Field(min_length=1, max_length=CAPTURE_CONFIRMATION_MAX_LENGTH)
+    amount: float | None = None
+    currency: str | None = None
+    place: str | None = None
+    expense_type: str | None = None
+    note: str | None = None
 
     @field_validator("extracted_date")
     @classmethod

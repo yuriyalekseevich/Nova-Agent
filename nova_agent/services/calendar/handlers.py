@@ -32,6 +32,9 @@ from nova_agent.config.constants import (
     CALENDAR_EVENT_CREATED_AT_MESSAGE,
     CALENDAR_EVENT_CREATED_MESSAGE,
     CALENDAR_EVENT_DELETED_MESSAGE,
+    CALENDAR_EVENT_RESCHEDULE_BUSY_MESSAGE,
+    CALENDAR_EVENT_RESCHEDULE_UNCLEAR_MESSAGE,
+    CALENDAR_EVENT_RESCHEDULED_MESSAGE,
     CALENDAR_EVENTS_DELETED_MESSAGE,
     CALENDAR_FIND_ALTERNATIVES_BUTTON_LABEL,
     CALENDAR_HANDLER_NAME,
@@ -58,6 +61,10 @@ from nova_agent.services.calendar.agenda_memory import LastAgendaStore
 from nova_agent.services.calendar.deletion_state import PendingDeletionStore
 from nova_agent.services.calendar.parser import CalendarRequestParser
 from nova_agent.services.calendar.service import CalendarService
+from nova_agent.services.calendar.reschedule_parse import (
+    looks_like_agenda_reschedule,
+    parse_reschedule_target,
+)
 from nova_agent.services.calendar.state import PendingEventStore
 
 logger = logging.getLogger(__name__)
@@ -91,15 +98,24 @@ class CalendarHandler:
         self._agenda_memory = agenda_memory
 
     async def handle(self, message: IncomingMessage, context: RequestContext) -> AgentResponse:
-        logger.info(
-            "calendar_handler_started current_datetime=%s",
+        logger.info("⚙️ [Calendar Handler] Analyzing request...")
+        logger.debug(
+            "calendar_handler_started current_datetime=%s user_text=%r",
             context.current_datetime.isoformat(timespec="seconds"),
+            message.text,
         )
+
+        reschedule = await self._try_reschedule_from_agenda(message, context)
+        if reschedule is not None:
+            return reschedule
 
         try:
             request = await self._parser.parse(message=message, context=context)
         except NovaAgentError:
-            logger.exception("calendar_handler_parse_failed")
+            logger.exception(
+                '❌ [Calendar Handler] Failed to parse request. user_text="%s"',
+                message.text,
+            )
             return _reply(CALENDAR_REQUEST_UNCLEAR_MESSAGE)
 
         if request.action is CalendarAction.CREATE_EVENT and request.draft is not None:
@@ -118,8 +134,84 @@ class CalendarHandler:
                 delete_all=request.delete_all,
             )
 
-        logger.info("calendar_handler_unsupported_request")
+        logger.debug("calendar_handler_unsupported_request")
         return _reply(request.clarification or CALENDAR_REQUEST_UNCLEAR_MESSAGE)
+
+    async def _try_reschedule_from_agenda(
+        self,
+        message: IncomingMessage,
+        context: RequestContext,
+    ) -> AgentResponse | None:
+        if not looks_like_agenda_reschedule(message.text):
+            return None
+
+        remembered = self._agenda_memory.peek(context.user_id, context.chat_id)
+        if remembered is None or not remembered.matches:
+            return None
+
+        user_tz = _user_tz(context)
+        match = remembered.matches[0]
+        if len(remembered.matches) > 1:
+            return _reply(CALENDAR_DELETE_PICK_PROMPT)
+
+        new_start = parse_reschedule_target(
+            message.text,
+            event_start=match.start,
+            tzinfo=user_tz,
+        )
+        if new_start is None:
+            return _reply(CALENDAR_EVENT_RESCHEDULE_UNCLEAR_MESSAGE)
+
+        duration = match.end - match.start
+        if duration <= timedelta(0):
+            duration = timedelta(hours=1)
+        new_end = new_start + duration
+
+        if new_start == match.start and new_end == match.end:
+            when = _render_window(TimeWindow(start=new_start, end=new_end), user_tz=user_tz)
+            return _reply(CALENDAR_EVENT_RESCHEDULED_MESSAGE.format(summary=match.summary, when=when))
+
+        try:
+            is_free = await self._calendar_service.is_window_free_excluding(
+                match.event_id,
+                new_start,
+                new_end,
+            )
+        except NovaAgentError:
+            logger.exception("calendar_handler_reschedule_availability_failed")
+            return _reply(CALENDAR_UNAVAILABLE_MESSAGE)
+
+        when = _render_window(TimeWindow(start=new_start, end=new_end), user_tz=user_tz)
+        if not is_free:
+            logger.debug("calendar_handler_reschedule_blocked_busy when=%s", when)
+            return _reply(CALENDAR_EVENT_RESCHEDULE_BUSY_MESSAGE.format(when=when))
+
+        try:
+            await self._calendar_service.update_event(
+                event_id=match.event_id,
+                summary=match.summary,
+                start_time=new_start,
+                end_time=new_end,
+            )
+        except (NovaAgentError, ValueError):
+            logger.exception("calendar_handler_reschedule_update_failed")
+            return _reply(CALENDAR_UNAVAILABLE_MESSAGE)
+
+        updated_match = match.model_copy(update={"start": new_start, "end": new_end})
+        self._agenda_memory.remember(
+            user_id=context.user_id,
+            chat_id=context.chat_id,
+            matches=[updated_match],
+            window=TimeWindow(start=new_start, end=new_end),
+        )
+        logger.info(
+            "✅ [Success] Event rescheduled. Event ID: %s. Summary: %s. When: %s.",
+            match.event_id,
+            match.summary,
+            when,
+        )
+        logger.debug("calendar_handler_reschedule_completed event_id=%s", match.event_id)
+        return _reply(CALENDAR_EVENT_RESCHEDULED_MESSAGE.format(summary=match.summary, when=when))
 
     async def _propose_event(self, draft: EventDraft, context: RequestContext) -> AgentResponse:
         try:
@@ -142,7 +234,8 @@ class CalendarHandler:
             user_id=context.user_id,
             chat_id=context.chat_id,
         )
-        logger.info("calendar_handler_draft_awaiting_confirmation is_free=True")
+        logger.info("⏳ [Calendar Handler] Free slot found — awaiting user confirmation.")
+        logger.debug("calendar_handler_draft_awaiting_confirmation is_free=True")
         return AgentResponse(
             text=_render_draft(draft, is_free=True, user_tz=_user_tz(context)),
             provider=CALENDAR_HANDLER_NAME,
@@ -172,7 +265,8 @@ class CalendarHandler:
             user_id=context.user_id,
             chat_id=context.chat_id,
         )
-        logger.info("calendar_handler_draft_awaiting_conflict_resolution")
+        logger.info("⏳ [Calendar Handler] Slot conflict — offering alternatives.")
+        logger.debug("calendar_handler_draft_awaiting_conflict_resolution")
         return AgentResponse(
             text=_render_draft(draft, is_free=False, user_tz=_user_tz(context)),
             provider=CALENDAR_HANDLER_NAME,
@@ -212,7 +306,7 @@ class CalendarHandler:
             logger.exception("calendar_handler_availability_report_failed")
             return _reply(CALENDAR_UNAVAILABLE_MESSAGE)
 
-        logger.info("calendar_handler_availability_reported is_free=%s", is_free)
+        logger.debug("calendar_handler_availability_reported is_free=%s", is_free)
         state = "free" if is_free else "already busy"
         when = _render_window(window, user_tz=_user_tz(context))
         return _reply(f"You are {state} on {when}.")
@@ -233,14 +327,14 @@ class CalendarHandler:
 
         if not events:
             self._agenda_memory.clear(context.user_id, context.chat_id)
-            logger.info("calendar_handler_agenda_clear")
+            logger.debug("calendar_handler_agenda_clear")
             return _reply(CALENDAR_AGENDA_CLEAR_MESSAGE)
 
         matches = _matches_from_events(events)[:CALENDAR_DELETE_MAX_MATCHES]
         user_tz = _user_tz(context)
         if not matches:
             # Rare: Google returned events we cannot address (no id). Still show them.
-            logger.info("calendar_handler_agenda_reported_unactionable count=%s", len(events))
+            logger.debug("calendar_handler_agenda_reported_unactionable count=%s", len(events))
             return _reply(_render_agenda(events, user_tz=user_tz))
 
         self._agenda_memory.remember(
@@ -266,7 +360,8 @@ class CalendarHandler:
                 chat_id=context.chat_id,
             )
             buttons = _agenda_action_buttons(pending.token, matches, user_tz=user_tz)
-        logger.info("calendar_handler_agenda_reported count=%s", len(matches))
+        logger.info("📅 [Calendar Handler] Agenda loaded — %s event(s) found.", len(matches))
+        logger.debug("calendar_handler_agenda_reported count=%s", len(matches))
         return AgentResponse(
             text=_render_agenda_with_actions(matches, user_tz=user_tz),
             provider=CALENDAR_HANDLER_NAME,
@@ -291,10 +386,11 @@ class CalendarHandler:
             return _reply(CALENDAR_UNAVAILABLE_MESSAGE)
 
         if not slots:
-            logger.info("calendar_handler_no_working_hour_slots")
+            logger.debug("calendar_handler_no_working_hour_slots")
             return _reply(CALENDAR_NO_SLOTS_MESSAGE)
 
-        logger.info("calendar_handler_slots_suggested count=%s", len(slots))
+        logger.info("📅 [Calendar Handler] Suggesting %s free slot(s).", len(slots))
+        logger.debug("calendar_handler_slots_suggested count=%s", len(slots))
         return _reply(_render_slots(slots, user_tz=_user_tz(context)))
 
     async def _propose_deletion(
@@ -312,7 +408,7 @@ class CalendarHandler:
             delete_all=delete_all,
         )
         if not matches:
-            logger.info("calendar_handler_delete_not_found")
+            logger.debug("calendar_handler_delete_not_found")
             return _reply(CALENDAR_DELETE_NOT_FOUND_MESSAGE)
 
         user_tz = _user_tz(context)
@@ -326,7 +422,7 @@ class CalendarHandler:
                 chat_id=context.chat_id,
                 delete_all=True,
             )
-            logger.info("calendar_handler_delete_all_awaiting_confirmation count=%s", len(matches))
+            logger.debug("calendar_handler_delete_all_awaiting_confirmation count=%s", len(matches))
             return AgentResponse(
                 text=_render_delete_all_confirm(matches, user_tz=user_tz),
                 provider=CALENDAR_HANDLER_NAME,
@@ -341,7 +437,7 @@ class CalendarHandler:
                 chat_id=context.chat_id,
                 selected_index=0,
             )
-            logger.info("calendar_handler_delete_awaiting_confirmation match_count=1")
+            logger.debug("calendar_handler_delete_awaiting_confirmation match_count=1")
             return AgentResponse(
                 text=_render_delete_confirm(matches[0], user_tz=user_tz),
                 provider=CALENDAR_HANDLER_NAME,
@@ -354,7 +450,7 @@ class CalendarHandler:
             user_id=context.user_id,
             chat_id=context.chat_id,
         )
-        logger.info("calendar_handler_delete_awaiting_selection match_count=%s", len(matches))
+        logger.debug("calendar_handler_delete_awaiting_selection match_count=%s", len(matches))
         return AgentResponse(
             text=CALENDAR_DELETE_PICK_PROMPT,
             provider=CALENDAR_HANDLER_NAME,
@@ -448,7 +544,7 @@ class CalendarCallbackHandler:
 
     async def handle(self, callback: IncomingCallback, context: RequestContext) -> AgentResponse:
         user_tz = _user_tz(context)
-        logger.info("calendar_callback_started action=%s", callback.action.value)
+        logger.debug("calendar_callback_started action=%s", callback.action.value)
 
         if callback.action is CallbackAction.CALENDAR_FIND_ALTERNATIVES:
             return await self._offer_alternatives(callback, user_tz=user_tz)
@@ -468,11 +564,11 @@ class CalendarCallbackHandler:
             chat_id=callback.chat_id,
         )
         if pending is None:
-            logger.info("calendar_callback_draft_unavailable action=%s", callback.action.value)
+            logger.debug("calendar_callback_draft_unavailable action=%s", callback.action.value)
             return _reply(CALENDAR_CONFIRMATION_EXPIRED_MESSAGE, CALENDAR_CALLBACK_HANDLER_NAME)
 
         if callback.action is CallbackAction.CALENDAR_DECLINE:
-            logger.info("calendar_callback_declined")
+            logger.debug("calendar_callback_declined")
             return _reply(CALENDAR_EVENT_CANCELLED_MESSAGE, CALENDAR_CALLBACK_HANDLER_NAME)
 
         draft = pending.draft
@@ -498,10 +594,20 @@ class CalendarCallbackHandler:
         except (NovaAgentError, ValueError):
             # The draft is already consumed; the user retries by restating it, which
             # is safer than leaving a token that might double-book on a retry.
-            logger.exception("calendar_callback_event_creation_failed")
+            logger.exception(
+                "❌ [Calendar Handler] Event creation failed. summary=%r start=%s end=%s",
+                draft.summary,
+                draft.window.start.isoformat(),
+                draft.window.end.isoformat(),
+            )
             return _reply(CALENDAR_EVENT_CREATE_FAILED_MESSAGE, CALENDAR_CALLBACK_HANDLER_NAME)
 
-        logger.info("calendar_callback_event_created event_id=%s", event.get("id"))
+        logger.info(
+            "✅ [Success] Event created. Event ID: %s. Summary: %s.",
+            event.get("id"),
+            draft.summary,
+        )
+        logger.debug("calendar_callback_event_created event_id=%s", event.get("id"))
         if callback.action is CallbackAction.CALENDAR_SELECT_ALT:
             return _reply(
                 CALENDAR_EVENT_CREATED_AT_MESSAGE.format(
@@ -533,7 +639,7 @@ class CalendarCallbackHandler:
         if match is None:
             return _reply(CALENDAR_CONFIRMATION_EXPIRED_MESSAGE, CALENDAR_CALLBACK_HANDLER_NAME)
 
-        logger.info("calendar_callback_delete_selected index=%s", callback.option)
+        logger.debug("calendar_callback_delete_selected index=%s", callback.option)
         return AgentResponse(
             text=_render_delete_confirm(match, user_tz=user_tz),
             provider=CALENDAR_CALLBACK_HANDLER_NAME,
@@ -554,7 +660,7 @@ class CalendarCallbackHandler:
         if pending is None:
             return _reply(CALENDAR_CONFIRMATION_EXPIRED_MESSAGE, CALENDAR_CALLBACK_HANDLER_NAME)
 
-        logger.info("calendar_callback_delete_all_confirm count=%s", len(pending.matches))
+        logger.debug("calendar_callback_delete_all_confirm count=%s", len(pending.matches))
         return AgentResponse(
             text=_render_delete_all_confirm(pending.matches, user_tz=user_tz),
             provider=CALENDAR_CALLBACK_HANDLER_NAME,
@@ -571,7 +677,7 @@ class CalendarCallbackHandler:
             return _reply(CALENDAR_CONFIRMATION_EXPIRED_MESSAGE, CALENDAR_CALLBACK_HANDLER_NAME)
 
         if callback.action is CallbackAction.CALENDAR_DELETE_DECLINE:
-            logger.info("calendar_callback_delete_declined")
+            logger.debug("calendar_callback_delete_declined")
             return _reply(CALENDAR_DELETE_DECLINED_MESSAGE, CALENDAR_CALLBACK_HANDLER_NAME)
 
         targets = pending.targets()
@@ -591,7 +697,12 @@ class CalendarCallbackHandler:
         if self._agenda_memory is not None:
             self._agenda_memory.clear(callback.user_id, callback.chat_id)
 
-        logger.info("calendar_callback_event_deleted count=%s", len(deleted))
+        logger.info(
+            "✅ [Success] Event(s) deleted. Count: %s. Titles: %s.",
+            len(deleted),
+            ", ".join(deleted) or "none",
+        )
+        logger.debug("calendar_callback_event_deleted count=%s", len(deleted))
         if len(deleted) == 1:
             return _reply(
                 CALENDAR_EVENT_DELETED_MESSAGE.format(summary=deleted[0]),
@@ -631,7 +742,7 @@ class CalendarCallbackHandler:
             )
 
         if not slots:
-            logger.info("calendar_callback_no_alternatives_found")
+            logger.debug("calendar_callback_no_alternatives_found")
             return AgentResponse(
                 text=CALENDAR_NO_ALTERNATIVES_MESSAGE,
                 provider=CALENDAR_CALLBACK_HANDLER_NAME,
@@ -668,7 +779,7 @@ class CalendarCallbackHandler:
                 ),
             )
         )
-        logger.info("calendar_callback_alternatives_offered count=%s", len(slots))
+        logger.debug("calendar_callback_alternatives_offered count=%s", len(slots))
         return AgentResponse(
             text=CALENDAR_ALTERNATIVES_PROMPT,
             provider=CALENDAR_CALLBACK_HANDLER_NAME,

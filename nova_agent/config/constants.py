@@ -53,6 +53,13 @@ CALENDAR_DELETE_PICK_PROMPT = (
 )
 CALENDAR_EVENT_DELETED_MESSAGE = "✅ Deleted from your calendar: {summary}"
 CALENDAR_EVENTS_DELETED_MESSAGE = "✅ Deleted {count} events from your calendar."
+CALENDAR_EVENT_RESCHEDULED_MESSAGE = "✅ Moved to {when}: {summary}"
+CALENDAR_EVENT_RESCHEDULE_BUSY_MESSAGE = (
+    "⚠️ {when} is already busy on your calendar. The event was not moved."
+)
+CALENDAR_EVENT_RESCHEDULE_UNCLEAR_MESSAGE = (
+    "I couldn't tell what time to move it to. Try: \"move it to 9:00\"."
+)
 CALENDAR_DELETE_DECLINED_MESSAGE = "👌 Kept on your calendar."
 CALENDAR_DELETE_NOT_FOUND_MESSAGE = (
     "I could not find that event on your calendar. "
@@ -205,17 +212,26 @@ REMINDERS_SEARCH_HINT_MESSAGE = (
 CAPTURE_NOTE_BUTTON_LABEL = "📝 Note"
 CAPTURE_TASK_BUTTON_LABEL = "✅ Reminder"
 CAPTURE_EVENT_BUTTON_LABEL = "📅 Event"
+CAPTURE_SPEND_BUTTON_LABEL = "💸 Add spend"
+CAPTURE_FOLLOWUP_CHOOSE_BUTTON_MESSAGE = (
+    "Please tap one of the buttons below to choose how to save it."
+)
 
 CAPTURE_TRIAGE_PROMPT = "How would you like to save this?"
-CAPTURE_DATE_FOUND_LABEL = "Date found: {when}"
-CAPTURE_NOTE_SAVED_MESSAGE = "✅ Saved to Apple Notes: {summary}"
-CAPTURE_TASK_SAVED_MESSAGE = "✅ Saved to Apple Reminders: {summary}"
+CAPTURE_PREVIEW_DATE_LABEL = "📅 {when}"
+CAPTURE_NOTE_SAVED_MESSAGE = "✅ Saved to Notion ({category_label}): {summary}"
+CAPTURE_TASK_SAVED_MESSAGE = "✅ Saved to Google Tasks: {summary}"
 CAPTURE_EVENT_SAVED_MESSAGE = "✅ Saved to Google Calendar: {summary}"
 CAPTURE_NOTE_FAILED_MESSAGE = (
-    "⚠️ I could not save that to Apple Notes. Nothing was saved, please try again."
+    "⚠️ I could not save that to Notion. Nothing was saved, please try again."
+)
+CAPTURE_NOTE_SCHEMA_FAILED_MESSAGE = (
+    "⚠️ I couldn't save that spend to Notion — your Spends database may be "
+    "missing required columns (Place, Type, Amount, Currency, Date). "
+    "Please adjust your Notion table and try again."
 )
 CAPTURE_TASK_FAILED_MESSAGE = (
-    "⚠️ I could not save that to Apple Reminders. Nothing was saved, please try again."
+    "⚠️ I could not save that to Google Tasks. Nothing was saved, please try again."
 )
 CAPTURE_EVENT_FAILED_MESSAGE = (
     "⚠️ I could not add the event to Google Calendar. Nothing was saved, please try again."

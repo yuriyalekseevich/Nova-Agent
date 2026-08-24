@@ -1,1 +1,1 @@
-"""Notes integrations (Apple Notes on macOS)."""
+"""Notes integrations (Notion)."""

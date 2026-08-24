@@ -68,7 +68,7 @@ class PendingDeletionStore:
             expires_at=now + self._ttl,
         )
         self._entries[pending.token] = pending
-        logger.info(
+        logger.debug(
             "pending_deletion_reserved match_count=%s delete_all=%s expires_at=%s",
             len(matches),
             delete_all,
@@ -93,7 +93,7 @@ class PendingDeletionStore:
 
         updated = pending.model_copy(update={"selected_index": index, "delete_all": False})
         self._entries[token] = updated
-        logger.info("pending_deletion_selected index=%s", index)
+        logger.debug("pending_deletion_selected index=%s", index)
         return updated
 
     def mark_delete_all(
@@ -109,7 +109,7 @@ class PendingDeletionStore:
 
         updated = pending.model_copy(update={"delete_all": True, "selected_index": None})
         self._entries[token] = updated
-        logger.info("pending_deletion_marked_delete_all count=%s", len(updated.matches))
+        logger.debug("pending_deletion_marked_delete_all count=%s", len(updated.matches))
         return updated
 
     def peek(self, token: str, user_id: int, chat_id: int) -> PendingDeletion | None:
@@ -128,7 +128,7 @@ class PendingDeletionStore:
 
         if pending.is_expired(self._clock()):
             del self._entries[token]
-            logger.info("pending_deletion_peek_expired")
+            logger.debug("pending_deletion_peek_expired")
             return None
 
         return pending
@@ -148,10 +148,10 @@ class PendingDeletionStore:
             return None
 
         if pending.is_expired(self._clock()):
-            logger.info("pending_deletion_claim_expired")
+            logger.debug("pending_deletion_claim_expired")
             return None
 
-        logger.info("pending_deletion_claimed pending_count=%s", len(self._entries))
+        logger.debug("pending_deletion_claimed pending_count=%s", len(self._entries))
         return pending
 
     def discard(self, token: str) -> None:
@@ -162,7 +162,7 @@ class PendingDeletionStore:
         for token in expired:
             del self._entries[token]
         if expired:
-            logger.info("pending_deletions_purged count=%s", len(expired))
+            logger.debug("pending_deletions_purged count=%s", len(expired))
 
     def _enforce_capacity(self) -> None:
         while len(self._entries) >= self._max_entries:

@@ -1,5 +1,5 @@
 import json
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
 
 import pytest
@@ -53,10 +53,32 @@ def _build_message(text: str = "Schedule a meeting with John tomorrow at 3 PM") 
     return IncomingMessage(user_id=123456, chat_id=654321, text=text)
 
 
-async def _parse(reply: str, error: Exception | None = None):
+async def _parse(
+    reply: str,
+    error: Exception | None = None,
+    *,
+    message_text: str = "Schedule a meeting with John tomorrow at 3 PM",
+    context: RequestContext | None = None,
+    current_datetime: datetime | None = None,
+):
     provider = _StubStructuredProvider(reply, error)
     parser = AICalendarRequestParser(provider=provider)
-    return await parser.parse(message=_build_message(), context=_build_context()), provider
+    resolved_context = context or _build_context()
+    if current_datetime is not None:
+        resolved_context = RequestContext(
+            user_id=resolved_context.user_id,
+            chat_id=resolved_context.chat_id,
+            current_datetime=current_datetime,
+            timezone=resolved_context.timezone,
+            metadata=resolved_context.metadata,
+        )
+    return (
+        await parser.parse(
+            message=_build_message(message_text),
+            context=resolved_context,
+        ),
+        provider,
+    )
 
 
 @pytest.mark.asyncio
@@ -175,7 +197,7 @@ async def test_an_agenda_question_becomes_a_list_events_window() -> None:
     assert request.action is CalendarAction.LIST_EVENTS
     assert request.window is not None
     assert request.window.start == datetime(2026, 7, 31, 0, 0, tzinfo=KYIV)
-    assert request.window.end == datetime(2026, 7, 31, 23, 59, tzinfo=KYIV)
+    assert request.window.end == datetime(2026, 7, 31, 23, 59, 59, tzinfo=KYIV)
     assert request.draft is None
 
 
@@ -185,7 +207,83 @@ async def test_a_list_events_request_without_an_end_fills_local_end_of_day() -> 
 
     assert request.action is CalendarAction.LIST_EVENTS
     assert request.window is not None
-    assert request.window.end == datetime(2026, 7, 31, 23, 59, tzinfo=KYIV)
+    assert request.window.end == datetime(2026, 7, 31, 23, 59, 59, tzinfo=KYIV)
+
+
+@pytest.mark.asyncio
+async def test_a_list_events_request_with_midday_start_covers_the_full_local_day() -> None:
+    request, _ = await _parse(
+        _reply(action="list_events", start="2026-07-31T15:00:00+03:00"),
+        message_text="Do I have meetings tomorrow?",
+    )
+
+    assert request.action is CalendarAction.LIST_EVENTS
+    assert request.window is not None
+    assert request.window.start == datetime(2026, 7, 31, 0, 0, tzinfo=KYIV)
+    assert request.window.end == datetime(2026, 7, 31, 23, 59, 59, tzinfo=KYIV)
+
+
+@pytest.mark.asyncio
+async def test_a_list_events_request_uses_weekday_from_message_when_present() -> None:
+    request, _ = await _parse(
+        _reply(
+            action="list_events",
+            start="2026-08-11T00:00:00+03:00",
+            end="2026-08-11T23:59:00+03:00",
+        ),
+        message_text="есть ли что-то в понедельник",
+        current_datetime=datetime(2026, 8, 14, 15, 0, tzinfo=KYIV),
+    )
+
+    assert request.action is CalendarAction.LIST_EVENTS
+    assert request.window is not None
+    assert request.window.start == datetime(2026, 8, 17, 0, 0, tzinfo=KYIV)
+    assert request.window.end == datetime(2026, 8, 17, 23, 59, 59, tzinfo=KYIV)
+
+
+@pytest.mark.asyncio
+async def test_fast_list_events_english_saturday_skips_llm() -> None:
+    provider = _StubStructuredProvider(_reply(action="create_event", summary="x", start="2026-08-15T10:00:00+03:00"))
+    parser = AICalendarRequestParser(provider)
+    context = RequestContext(
+        user_id=1,
+        chat_id=1,
+        current_datetime=datetime(2026, 8, 14, 21, 49, tzinfo=KYIV),
+        timezone="Europe/Kyiv",
+        metadata={},
+    )
+    request = await parser.parse(
+        message=IncomingMessage(user_id=1, chat_id=1, text="do i have meeting on saturday?"),
+        context=context,
+    )
+
+    assert request.action is CalendarAction.LIST_EVENTS
+    assert provider.user_prompts == []
+    assert request.window is not None
+    assert request.window.start.date() == date(2026, 8, 15)
+
+
+@pytest.mark.asyncio
+async def test_fast_list_events_russian_saturday_matches_english_equivalent() -> None:
+    provider = _StubStructuredProvider(_reply(action="unsupported"))
+    parser = AICalendarRequestParser(provider)
+    context = RequestContext(
+        user_id=1,
+        chat_id=1,
+        current_datetime=datetime(2026, 8, 14, 21, 49, tzinfo=KYIV),
+        timezone="Europe/Kyiv",
+        metadata={},
+    )
+    russian = "Посмотри у меня в календаре, может у меня в субботу есть какие-то митинги?"
+    request = await parser.parse(
+        message=IncomingMessage(user_id=1, chat_id=1, text=russian),
+        context=context,
+    )
+
+    assert request.action is CalendarAction.LIST_EVENTS
+    assert provider.user_prompts == []
+    assert request.window is not None
+    assert request.window.start.date() == date(2026, 8, 15)
 
 
 @pytest.mark.asyncio
