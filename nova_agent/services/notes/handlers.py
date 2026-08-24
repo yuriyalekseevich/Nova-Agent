@@ -24,19 +24,19 @@ from nova_agent.models.context import RequestContext
 from nova_agent.models.message import IncomingMessage
 from nova_agent.models.notes import NoteMatch
 from nova_agent.models.response import AgentResponse, ResponseButton
-from nova_agent.services.notes.apple_notes import NotesService
-from nova_agent.services.notes.query import parse_notes_request
+from nova_agent.services.notes.base import BaseNotesService
+from nova_agent.services.notes.query import NotesRequest, parse_notes_request
 from nova_agent.services.notes.state import PendingNoteDeletionStore
 
 logger = logging.getLogger(__name__)
 
 
 class NotesHandler:
-    """Lists and deletes Apple Notes by topic — never invents results."""
+    """Lists and deletes Notion notes by topic — never invents results."""
 
     def __init__(
         self,
-        notes_service: NotesService,
+        notes_service: BaseNotesService,
         pending_deletions: PendingNoteDeletionStore,
     ) -> None:
         self._notes_service = notes_service
@@ -46,6 +46,21 @@ class NotesHandler:
         logger.info("notes_handler_started")
         request = parse_notes_request(message.text)
         if request is None or not request.query:
+            return _reply(NOTES_QUERY_UNCLEAR_MESSAGE)
+        return await self.handle_request(request, context)
+
+    async def handle_request(
+        self,
+        request: NotesRequest,
+        context: RequestContext,
+    ) -> AgentResponse:
+        """Search or delete for an already-interpreted request.
+
+        The agent router reads the topic out of the sentence itself and calls
+        this directly, which is strictly better than the regex in ``handle``;
+        that path stays for callers that only have raw text.
+        """
+        if not request.query:
             return _reply(NOTES_QUERY_UNCLEAR_MESSAGE)
 
         matches = await self._notes_service.find_notes(request.query)
@@ -128,7 +143,7 @@ class NotesCallbackHandler:
 
     def __init__(
         self,
-        notes_service: NotesService,
+        notes_service: BaseNotesService,
         pending_deletions: PendingNoteDeletionStore,
     ) -> None:
         self._notes_service = notes_service

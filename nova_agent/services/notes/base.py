@@ -3,11 +3,20 @@ from typing import Protocol, runtime_checkable
 
 from nova_agent.config.constants import NOTES_SEARCH_MAX_RESULTS
 from nova_agent.models.notes import NoteMatch
+from nova_agent.models.notion import NotionPage, SpendsPage
 
 
 @runtime_checkable
 class BaseNotesService(Protocol):
     """Capability for creating, finding and deleting notes in a cloud backend."""
+
+    async def create_page(self, page: NotionPage) -> bool:
+        """Write one typed row to the database its model is bound to."""
+        ...
+
+    async def create_spend(self, page: SpendsPage) -> bool:
+        """Write a spend, dropping the optional note when the column is absent."""
+        ...
 
     async def create_note(
         self,

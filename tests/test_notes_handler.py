@@ -51,7 +51,7 @@ def _context() -> RequestContext:
 
 
 @pytest.mark.asyncio
-async def test_list_notes_searches_apple_notes_and_offers_delete() -> None:
+async def test_list_notes_searches_the_notes_service_and_offers_delete() -> None:
     service = _StubNotesService(
         [
             NoteMatch(

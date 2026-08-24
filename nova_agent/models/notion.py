@@ -123,11 +123,17 @@ class NotionDateValue(BaseModel):
         return cls(start=value.date())
 
     def to_notion_value(self) -> dict[str, Any]:
-        return {
-            "start": self.start.isoformat(),
-            "end": self.end.isoformat() if self.end is not None else None,
-            "is_datetime": self.is_datetime,
-        }
+        """Render the payload the Notion REST API accepts for a ``date`` property.
+
+        ``end`` is omitted rather than sent as ``null`` for a single-day value,
+        and ``is_datetime`` stays local to this model: it describes the precision
+        we captured, but the API infers that from ``start`` itself and rejects
+        the key.
+        """
+        value: dict[str, Any] = {"start": self.start.isoformat()}
+        if self.end is not None:
+            value["end"] = self.end.isoformat()
+        return value
 
     def to_text(self) -> str:
         if self.end is None:
@@ -339,11 +345,21 @@ class LogsPage(DateLogPage):
 
 
 class SpendType(StrEnum):
-    """Options configured on the Spends ``Type`` select."""
+    """Options offered on the Spends ``Type`` select.
+
+    ``OTHER`` is the catch-all the extractor falls back to, so an unfamiliar
+    purchase still lands in Spends with a usable amount instead of failing
+    validation and dropping to Quick Notes.
+    """
 
     TOOLS = "Tools"
     GROCERY = "Grocery"
     HOUSEHOLD = "Household"
+    PETROL = "Petrol"
+    SUBSCRIPTION = "Subscription"
+    CAFE = "Cafe"
+    ENTERTAINMENT = "Entertainment"
+    OTHER = "Other"
 
 
 class SpendCurrency(StrEnum):
@@ -368,15 +384,21 @@ class SpendsPage(BaseModel):
     amount: float = Field(ge=0)
     currency: SpendCurrency = SpendCurrency.EUR
     spend_date: NotionDateValue
+    note: str | None = Field(default=None, max_length=NOTION_RICH_TEXT_LIMIT)
 
     def to_notion_properties(self) -> dict[str, Any]:
-        return {
+        properties: dict[str, Any] = {
             "Place": _title_property(self.place),
             "Type": _select_property(self.spend_type.value),
             "Amount": {"number": self.amount},
             "Currency": _select_property(self.currency.value),
             "Date": {"date": self.spend_date.to_notion_value()},
         }
+        # "Note" is optional in the workspace; omit it entirely rather than
+        # sending an empty rich_text to a database that has no such column.
+        if self.note:
+            properties["Note"] = _rich_text_property(self.note)
+        return properties
 
 
 class IdeaTag(StrEnum):
@@ -433,6 +455,10 @@ class QuickNotesPage(BaseModel):
 
     def to_notion_properties(self) -> dict[str, Any]:
         return _note_properties(note=self.note, tags=self.tags, source=self.source)
+
+
+NotionPage = DateLogPage | SpendsPage | IdeasPage | QuickNotesPage
+"""Any typed row the agent can write: each knows its database and its payload."""
 
 
 def _require_unique_tags(tags: Sequence[str]) -> None:

@@ -32,9 +32,8 @@ from nova_agent.services.handlers.base import IntentHandler
 from nova_agent.services.handlers.registry import IntentHandlerRegistry
 from nova_agent.services.intent_detector import IntentDetector
 from nova_agent.services.message_router import MessageRouterService
-from nova_agent.services.router.classifier import IntentType
-from nova_agent.services.router.registry import ContentHandlerRegistry
-from tests.router_helpers import FakeIntentClassifier, build_content_registry
+from nova_agent.models.tools import AgentToolName
+from tests.agent_helpers import FakeToolProvider, HandlerExecutor, build_ai_service
 
 USER_ID = 42
 CHAT_ID = 77
@@ -170,8 +169,13 @@ def _build_stack(
         context_service=context_service,
         intent_detector=IntentDetector(),
         handler_registry=IntentHandlerRegistry(handlers=handlers, fallback_handler=chat_handler),
-        intent_classifier=FakeIntentClassifier(IntentType.CALENDAR),
-        content_registry=build_content_registry({IntentType.CALENDAR: calendar_handler}),
+        # Whichever way a calendar message arrives — matched by the regex
+        # shortcut or chosen as a tool by the brain — it must land on the same
+        # handler with the same text.
+        ai_service=build_ai_service(
+            FakeToolProvider(tool=AgentToolName.MANAGE_CALENDAR),
+            {AgentToolName.MANAGE_CALENDAR: HandlerExecutor(calendar_handler)},
+        ),
     )
 
     callback_handler = CalendarCallbackHandler(

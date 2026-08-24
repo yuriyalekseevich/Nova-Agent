@@ -9,6 +9,23 @@ from nova_agent.core.exceptions import ConfigurationError
 from nova_agent.core.logging import attach_error_log_handler, configure_logging
 from nova_agent.models.callback import CallbackAction
 from nova_agent.models.intent import Intent
+from nova_agent.models.tools import AgentToolName
+from nova_agent.services.agent.delegating_executors import (
+    CreateReminderExecutor,
+    ManageCalendarExecutor,
+    ManageRemindersExecutor,
+    SearchNotesExecutor,
+)
+from nova_agent.services.agent.notion_executors import (
+    SaveBookmarkExecutor,
+    SaveFitnessLogExecutor,
+    SaveIdeaExecutor,
+    SaveKnowledgeEntryExecutor,
+    SaveQuickNoteExecutor,
+    SaveSpendExecutor,
+    SaveTravelLogExecutor,
+)
+from nova_agent.services.agent.registry import ToolExecutorRegistry
 from nova_agent.services.calendar.agenda_memory import LastAgendaStore
 from nova_agent.services.calendar.deletion_state import PendingDeletionStore
 from nova_agent.services.calendar.handlers import CalendarCallbackHandler, CalendarHandler
@@ -28,6 +45,8 @@ from nova_agent.services.context_service import ContextService
 from nova_agent.services.handlers.chat_handler import ChatHandler
 from nova_agent.services.handlers.greeting_handler import GreetingHandler
 from nova_agent.services.handlers.registry import IntentHandlerRegistry
+from nova_agent.services.intent_detector import IntentDetector
+from nova_agent.services.message_router import MessageRouterService
 from nova_agent.services.notes.factory import create_notes_service
 from nova_agent.services.notes.handlers import NotesCallbackHandler, NotesHandler
 from nova_agent.services.notes.state import PendingNoteDeletionStore
@@ -37,17 +56,6 @@ from nova_agent.services.tasks.list_memory import LastRemindersStore
 from nova_agent.services.tasks.state import PendingReminderActionStore
 from nova_agent.stt.providers.groq_stt_provider import GroqSttProvider
 from nova_agent.stt.service import SttService
-from nova_agent.services.intent_detector import IntentDetector
-from nova_agent.services.message_router import MessageRouterService
-from nova_agent.services.router.classifier import IntentClassifier, IntentType
-from nova_agent.services.router.handlers.calendar_handler import CalendarContentHandler
-from nova_agent.services.router.handlers.ideas_handler import IdeasHandler
-from nova_agent.services.router.handlers.notes_handler import QuickNotesHandler
-from nova_agent.services.router.handlers.spends_handler import SpendsHandler
-from nova_agent.services.router.parsers.ideas_parser import AIIdeasParser
-from nova_agent.services.router.parsers.notes_parser import AIQuickNotesParser
-from nova_agent.services.router.parsers.spends_parser import AISpendsParser
-from nova_agent.services.router.registry import ContentHandlerRegistry
 from nova_agent.telegram.bot import build_telegram_app
 from nova_agent.telegram.service import TelegramService
 
@@ -78,7 +86,6 @@ def create_and_run_app() -> None:
 
     provider = OpenAIProvider(settings)
     stt_provider = GroqSttProvider(settings)
-    ai_service = AIService(provider=provider)
     stt_service = SttService(provider=stt_provider)
     context_service = ContextService(timezone_name=settings.default_timezone)
     agenda_memory = LastAgendaStore(ttl_seconds=settings.calendar_confirmation_ttl_seconds)
@@ -156,43 +163,41 @@ def create_and_run_app() -> None:
         list_memory=reminders_list_memory,
     )
 
-    chat_handler = ChatHandler(ai_service=ai_service)
-
-    intent_classifier = IntentClassifier(provider=provider)
-    spends_handler = SpendsHandler(
-        parser=AISpendsParser(provider=provider),
-        pending_captures=pending_captures,
-    )
-    ideas_handler = IdeasHandler(
-        parser=AIIdeasParser(provider=provider),
-        pending_captures=pending_captures,
-    )
-    quick_notes_handler = QuickNotesHandler(
-        parser=AIQuickNotesParser(provider=provider),
-        pending_captures=pending_captures,
-    )
-    calendar_content_handler = CalendarContentHandler(calendar_handler=calendar_handler)
-    content_registry = ContentHandlerRegistry(
-        handlers={
-            IntentType.SPENDS: spends_handler,
-            IntentType.CALENDAR: calendar_content_handler,
-            IntentType.IDEA: ideas_handler,
-            IntentType.QUICK_NOTE: quick_notes_handler,
+    # Every tool the model may pick, bound to the thing that carries it out.
+    # The delegating executors hand the untouched message to handlers that own
+    # their own parsing, which is what keeps the calendar flow byte-identical.
+    tool_registry = ToolExecutorRegistry(
+        executors={
+            AgentToolName.SAVE_SPEND: SaveSpendExecutor(notes_service),
+            AgentToolName.SAVE_IDEA: SaveIdeaExecutor(notes_service),
+            AgentToolName.SAVE_BOOKMARK: SaveBookmarkExecutor(notes_service),
+            AgentToolName.SAVE_FITNESS_LOG: SaveFitnessLogExecutor(notes_service),
+            AgentToolName.SAVE_TRAVEL_LOG: SaveTravelLogExecutor(notes_service),
+            AgentToolName.SAVE_KNOWLEDGE_ENTRY: SaveKnowledgeEntryExecutor(notes_service),
+            AgentToolName.SAVE_QUICK_NOTE: SaveQuickNoteExecutor(notes_service),
+            AgentToolName.CREATE_REMINDER: CreateReminderExecutor(capture_handler),
+            AgentToolName.SEARCH_NOTES: SearchNotesExecutor(notes_handler),
+            AgentToolName.MANAGE_REMINDERS: ManageRemindersExecutor(reminders_handler),
+            AgentToolName.MANAGE_CALENDAR: ManageCalendarExecutor(calendar_handler),
         }
     )
     logger.info(
-        "content_handlers_registered intents=%s",
-        ",".join(intent.value for intent in content_registry.registered_intents),
+        "agent_tools_registered tools=%s",
+        ",".join(tool_registry.registered_tools),
     )
+
+    ai_service = AIService(
+        provider=provider,
+        tool_registry=tool_registry,
+        strict_tools=settings.openai_tool_strict,
+    )
+    chat_handler = ChatHandler(ai_service=ai_service)
 
     handler_registry = IntentHandlerRegistry(
         handlers={
             Intent.CHAT: chat_handler,
             Intent.GREETING: GreetingHandler(),
             Intent.CREATE_EVENT: calendar_handler,
-            Intent.CREATE_TASK: capture_handler,
-            Intent.CAPTURE: capture_handler,
-            Intent.MANAGE_NOTES: notes_handler,
             Intent.MANAGE_REMINDERS: reminders_handler,
         },
         fallback_handler=chat_handler,
@@ -263,8 +268,7 @@ def create_and_run_app() -> None:
         context_service=context_service,
         intent_detector=intent_detector,
         handler_registry=handler_registry,
-        intent_classifier=intent_classifier,
-        content_registry=content_registry,
+        ai_service=ai_service,
         capture_followup_handler=capture_followup_handler,
     )
     callback_router = CallbackRouterService(

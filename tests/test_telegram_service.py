@@ -10,10 +10,10 @@ from nova_agent.services.context_service import ContextService
 from nova_agent.services.handlers.registry import IntentHandlerRegistry
 from nova_agent.services.intent_detector import IntentDetector
 from nova_agent.services.message_router import MessageRouterService
-from nova_agent.services.router.classifier import IntentType
+from nova_agent.models.tools import AgentToolName
 from nova_agent.stt.service import SttService
 from nova_agent.telegram.service import TelegramService
-from tests.router_helpers import FakeIntentClassifier, build_content_registry
+from tests.agent_helpers import FakeToolProvider, HandlerExecutor, build_ai_service
 
 TRANSCRIPT = "добавь заметку что мне нужно повторить flutter"
 
@@ -47,11 +47,16 @@ def _build_service(handler: _RecordingHandler, transcript: str) -> TelegramServi
             context_service=ContextService(timezone_name="Europe/Kyiv"),
             intent_detector=IntentDetector(),
             handler_registry=IntentHandlerRegistry(
-                handlers={Intent.CAPTURE: handler},
+                handlers={Intent.GREETING: handler},
                 fallback_handler=handler,
             ),
-            intent_classifier=FakeIntentClassifier(IntentType.QUICK_NOTE),
-            content_registry=build_content_registry({IntentType.QUICK_NOTE: handler}),
+            ai_service=build_ai_service(
+                FakeToolProvider(
+                    tool=AgentToolName.SAVE_QUICK_NOTE,
+                    arguments='{"note": "repeat flutter"}',
+                ),
+                {AgentToolName.SAVE_QUICK_NOTE: HandlerExecutor(handler)},
+            ),
         ),
         stt_service=SttService(provider=_FakeSttProvider(transcript)),
         callback_router=CallbackRouterService(

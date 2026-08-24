@@ -1,10 +1,12 @@
 import logging
+from collections.abc import Sequence
+from typing import Any
 
 from openai import AsyncOpenAI
 from openai.types.chat import ChatCompletionMessageParam
 
 from nova_agent.ai.prompts import SYSTEM_PROMPT, build_context_prompt
-from nova_agent.ai.providers.base import AIProvider
+from nova_agent.ai.providers.base import AIProvider, ToolCall, ToolChoice
 from nova_agent.config.constants import HELLO_FALLBACK_RESPONSE
 from nova_agent.config.settings import Settings
 from nova_agent.core.exceptions import AIProviderError
@@ -86,6 +88,53 @@ class OpenAIProvider(AIProvider):
 
         logger.debug("openai_provider_json_request_finished response_chars=%s", len(content))
         return content.strip()
+
+    async def choose_tool(
+        self,
+        system_prompt: str,
+        user_prompt: str,
+        tools: Sequence[dict[str, Any]],
+    ) -> ToolChoice:
+        """Route one message: either a tool call, or prose when nothing fits."""
+        try:
+            logger.debug(
+                "openai_provider_tool_request_started model=%s tools=%s",
+                self._settings.openai_model,
+                len(tools),
+            )
+            completion = await self._client.chat.completions.create(
+                model=self._settings.openai_model,
+                temperature=0.0,
+                tools=list(tools),
+                tool_choice="auto",
+                messages=[
+                    {"role": "system", "content": system_prompt},
+                    {"role": "user", "content": user_prompt},
+                ],
+            )
+        except Exception as exc:
+            logger.error(
+                "❌ [OpenAI] Tool routing failed. model=%s user_prompt=%r error=%s",
+                self._settings.openai_model,
+                user_prompt,
+                exc,
+            )
+            raise AIProviderError("OpenAI tool routing failed") from exc
+
+        reply = completion.choices[0].message
+        # Nova acts on one intent per message; extra calls would need a second
+        # confirmation loop that the pending-token stores are not built for.
+        calls = getattr(reply, "tool_calls", None) or []
+        if calls:
+            function = calls[0].function
+            logger.debug("openai_provider_tool_request_finished tool=%s", function.name)
+            return ToolChoice(
+                tool_call=ToolCall(name=function.name, arguments=function.arguments or "{}")
+            )
+
+        text = (reply.content or "").strip()
+        logger.debug("openai_provider_tool_request_finished tool=none text_chars=%s", len(text))
+        return ToolChoice(text=text)
 
     def _build_messages(
         self,

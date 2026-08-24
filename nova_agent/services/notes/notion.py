@@ -28,7 +28,7 @@ from nova_agent.config.constants import (
 )
 from nova_agent.core.exceptions import ConfigurationError, NotionSchemaMismatchError
 from nova_agent.models.notes import NoteMatch
-from nova_agent.models.notion import NotionDatabaseKey
+from nova_agent.models.notion import NotionDatabaseKey, NotionPage, SpendsPage
 
 logger = logging.getLogger(__name__)
 
@@ -337,6 +337,83 @@ class NotionService:
         logger.debug("notion_create_finished category=%s", normalized_category)
         return True
 
+    async def create_page(self, page: NotionPage) -> bool:
+        """Write one typed row to the database its model is bound to.
+
+        The model owns both the destination and the property payload, so an
+        agent tool cannot post a fitness log into Spends, and a workspace schema
+        change surfaces as a validation error at construction time rather than
+        as a 400 halfway through a conversation.
+        """
+        database_key = type(page).database_key
+        database_id = self._resolve_database_id(database_key.value)
+        if database_id is None:
+            logger.warning("notion_create_rejected unknown_database key=%s", database_key.value)
+            return False
+
+        properties = page.to_notion_properties()
+        title = _first_title_text(properties)
+        logger.info("📝 [Notion API] Saving to %s: %s", database_key.label, title)
+        logger.debug(
+            "notion_create_page_started key=%s database=%s",
+            database_key.value,
+            database_id,
+        )
+
+        try:
+            client = await self._get_client()
+            await self._call(
+                lambda: client.pages.create(
+                    parent={"database_id": database_id},
+                    properties=properties,
+                ),
+                description="pages.create.typed",
+            )
+        except APIResponseError as exc:
+            if _is_notion_property_error(exc):
+                logger.exception(
+                    "❌ [Notion API] Schema mismatch. key=%s properties=%s code=%s",
+                    database_key.value,
+                    properties,
+                    getattr(exc, "code", None),
+                )
+                raise NotionSchemaMismatchError(
+                    f"Notion database '{database_key.label}' does not match the expected schema"
+                ) from exc
+            logger.exception(
+                "❌ [Notion API] Create failed. key=%s properties=%s",
+                database_key.value,
+                properties,
+            )
+            return False
+        except Exception:
+            logger.exception(
+                "❌ [Notion API] Create failed unexpectedly. key=%s properties=%s",
+                database_key.value,
+                properties,
+            )
+            return False
+
+        logger.info("✅ [Success] Saved to Notion (%s): %s.", database_key.label, title)
+        logger.debug("notion_create_page_finished key=%s", database_key.value)
+        return True
+
+    async def create_spend(self, page: SpendsPage) -> bool:
+        """Write a spend row, dropping the optional note when the column is absent.
+
+        Older Spends databases have no ``Note`` column. Checking once (and
+        caching the answer) costs less than a guaranteed failed write plus a
+        retry on every spend the user logs.
+        """
+        if page.note:
+            database_id = self._resolve_database_id(NotionDatabaseKey.SPENDS.value)
+            if database_id is not None:
+                client = await self._get_client()
+                if not await self._spends_database_has_note_column(client, database_id):
+                    logger.debug("notion_spends_note_column_missing skipping_optional_note")
+                    page = page.model_copy(update={"note": None})
+        return await self.create_page(page)
+
     async def find_notes(
         self,
         query: str,
@@ -612,6 +689,20 @@ def _chunk_text(value: str, limit: int) -> list[str]:
     if len(value) <= limit:
         return [value]
     return [value[:limit]]
+
+
+def _first_title_text(properties: dict[str, Any]) -> str:
+    """Best-effort label for logging a typed page we are about to create."""
+    for value in properties.values():
+        if not isinstance(value, dict):
+            continue
+        items = value.get("title")
+        if not isinstance(items, list) or not items:
+            continue
+        content = items[0].get("text", {}).get("content")
+        if isinstance(content, str) and content:
+            return content
+    return "Untitled"
 
 
 def _extract_page_title(page: dict[str, Any], title_property: str) -> str:

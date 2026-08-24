@@ -1,6 +1,6 @@
 import asyncio
 import time
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
@@ -8,6 +8,15 @@ from notion_client.errors import APIErrorCode, APIResponseError
 from tenacity import wait_none
 
 from nova_agent.core.exceptions import ConfigurationError, NotionSchemaMismatchError
+from nova_agent.models.notion import (
+    FitnessLog,
+    FitnessPage,
+    NotionDateValue,
+    SpendsPage,
+    SpendType,
+    TravelLog,
+    TravelPage,
+)
 from nova_agent.services.notes.notion import (
     QUICK_NOTES_SOURCE_VALUE,
     NotionService,
@@ -282,6 +291,140 @@ async def test_create_spend_note_raises_schema_mismatch_on_required_column_error
             place="Studenac",
             expense_type="Grocery",
         )
+
+
+@pytest.mark.asyncio
+async def test_create_page_routes_by_the_model_not_by_a_category_string() -> None:
+    """The page type picks the database, so a tool cannot post to the wrong one."""
+    client = MagicMock()
+    client.pages.create = AsyncMock(return_value={"id": "page-1"})
+
+    service = _unthrottled(databases={"default": "db-default", "fitness": "db-fitness"})
+    service._client = client  # noqa: SLF001
+
+    saved = await service.create_page(
+        FitnessPage(
+            occurred_at=datetime(2026, 8, 24, 12, 30, 5, tzinfo=timezone.utc),
+            log=FitnessLog(workout="Legs"),
+        )
+    )
+
+    assert saved is True
+    payload = client.pages.create.await_args.kwargs
+    assert payload["parent"] == {"database_id": "db-fitness"}
+    assert payload["properties"]["Date"]["title"][0]["text"]["content"] == "2026-08-24 12:30:05 UTC"
+
+
+@pytest.mark.asyncio
+async def test_create_page_falls_back_to_quick_notes_when_a_database_is_unconfigured() -> None:
+    client = MagicMock()
+    client.pages.create = AsyncMock(return_value={"id": "page-1"})
+
+    service = _unthrottled(databases={"default": "db-default", "travel": "<db-id>"})
+    service._client = client  # noqa: SLF001
+
+    saved = await service.create_page(
+        TravelPage(
+            occurred_at=datetime(2026, 8, 24, tzinfo=timezone.utc),
+            log=TravelLog(trip="Vienna"),
+        )
+    )
+
+    assert saved is True
+    assert client.pages.create.await_args.kwargs["parent"] == {"database_id": "db-default"}
+
+
+@pytest.mark.asyncio
+async def test_create_page_reports_a_schema_mismatch_instead_of_a_silent_false() -> None:
+    client = MagicMock()
+    client.pages.create = AsyncMock(
+        side_effect=_api_error(400, "validation_error", "Log is not a property that exists.")
+    )
+
+    service = _unthrottled(databases={"default": "db-default", "fitness": "db-fitness"})
+    service._client = client  # noqa: SLF001
+
+    with pytest.raises(NotionSchemaMismatchError):
+        await service.create_page(
+            FitnessPage(
+                occurred_at=datetime(2026, 8, 24, tzinfo=timezone.utc),
+                log=FitnessLog(workout="Legs"),
+            )
+        )
+
+
+@pytest.mark.asyncio
+async def test_create_spend_keeps_the_note_when_the_column_exists() -> None:
+    client = MagicMock()
+    client.databases.retrieve = AsyncMock(
+        return_value={"properties": {"Place": {"type": "title"}, "Note": {"type": "rich_text"}}}
+    )
+    client.pages.create = AsyncMock(return_value={"id": "page-1"})
+
+    service = _unthrottled(databases={"default": "db-default", "spends": "db-spends"})
+    service._client = client  # noqa: SLF001
+
+    saved = await service.create_spend(
+        SpendsPage(
+            place="Bauhaus",
+            spend_type=SpendType.TOOLS,
+            amount=50.0,
+            spend_date=NotionDateValue(start=date(2026, 8, 14)),
+            note="a new drill",
+        )
+    )
+
+    assert saved is True
+    properties = client.pages.create.await_args.kwargs["properties"]
+    assert properties["Note"]["rich_text"][0]["text"]["content"] == "a new drill"
+
+
+@pytest.mark.asyncio
+async def test_create_spend_drops_the_note_rather_than_failing_an_older_database() -> None:
+    client = MagicMock()
+    client.databases.retrieve = AsyncMock(
+        return_value={"properties": {"Place": {"type": "title"}, "Amount": {"type": "number"}}}
+    )
+    client.pages.create = AsyncMock(return_value={"id": "page-1"})
+
+    service = _unthrottled(databases={"default": "db-default", "spends": "db-spends"})
+    service._client = client  # noqa: SLF001
+
+    saved = await service.create_spend(
+        SpendsPage(
+            place="Studenac",
+            spend_type=SpendType.GROCERY,
+            amount=23.0,
+            spend_date=NotionDateValue(start=date(2026, 8, 14)),
+            note="bread",
+        )
+    )
+
+    assert saved is True
+    properties = client.pages.create.await_args.kwargs["properties"]
+    assert "Note" not in properties
+    assert properties["Amount"]["number"] == 23.0
+
+
+@pytest.mark.asyncio
+async def test_create_spend_without_a_note_never_inspects_the_schema() -> None:
+    client = MagicMock()
+    client.databases.retrieve = AsyncMock(return_value={"properties": {}})
+    client.pages.create = AsyncMock(return_value={"id": "page-1"})
+
+    service = _unthrottled(databases={"default": "db-default", "spends": "db-spends"})
+    service._client = client  # noqa: SLF001
+
+    await service.create_spend(
+        SpendsPage(
+            place="Studenac",
+            spend_type=SpendType.GROCERY,
+            amount=23.0,
+            spend_date=NotionDateValue(start=date(2026, 8, 14)),
+        )
+    )
+
+    client.databases.retrieve.assert_not_called()
 
 
 def test_build_spends_properties_maps_exact_notion_schema() -> None:

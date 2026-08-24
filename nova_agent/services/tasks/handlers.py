@@ -48,7 +48,7 @@ from nova_agent.models.context import RequestContext
 from nova_agent.models.message import IncomingMessage
 from nova_agent.models.reminders import ReminderAction, ReminderMatch
 from nova_agent.models.response import AgentResponse, ResponseButton
-from nova_agent.services.tasks.apple_reminders import RemindersService, format_reminder_due
+from nova_agent.services.tasks.base import RemindersService, format_reminder_due
 from nova_agent.services.tasks.due_parse import parse_reminder_due
 from nova_agent.services.tasks.list_memory import LastRemindersStore, _match_remembered_title
 from nova_agent.services.tasks.query import (

@@ -23,6 +23,10 @@ class Settings(BaseSettings):
     openai_api_key: str = Field(default="", alias="OPENAI_API_KEY")
     openai_base_url: str = Field(default="https://api.groq.com/openai/v1", alias="OPENAI_BASE_URL")
     openai_model: str = Field(default="gpt-4o-mini", alias="OPENAI_MODEL")
+    # OpenAI-compatible gateways (Groq, vLLM, …) vary in strict-schema support.
+    # Turning this off keeps tool calling working; arguments are validated
+    # against the same pydantic models either way.
+    openai_tool_strict: bool = Field(default=True, alias="OPENAI_TOOL_STRICT")
     default_stt_provider: str = Field(default="groq", alias="DEFAULT_STT_PROVIDER")
     stt_model: str = Field(default="whisper-large-v3-turbo", alias="STT_MODEL")
     stt_timeout_seconds: float = Field(default=25.0, alias="STT_TIMEOUT_SECONDS")

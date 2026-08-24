@@ -38,7 +38,7 @@ def test_resolve_returns_registered_handler() -> None:
 def test_resolve_returns_fallback_for_unregistered_intent() -> None:
     registry, _, fallback_handler = _build_registry()
 
-    assert registry.resolve(Intent.CREATE_TASK) is fallback_handler
+    assert registry.resolve(Intent.MANAGE_REMINDERS) is fallback_handler
 
 
 def test_registered_intents_are_exposed_for_startup_logging() -> None:
@@ -52,9 +52,9 @@ def test_registry_snapshot_is_isolated_from_caller_mutations() -> None:
     fallback_handler = StubHandler("fallback")
     registry = IntentHandlerRegistry(handlers=handlers, fallback_handler=fallback_handler)
 
-    handlers[Intent.CREATE_TASK] = StubHandler("task")
+    handlers[Intent.MANAGE_REMINDERS] = StubHandler("reminders")
 
-    assert registry.resolve(Intent.CREATE_TASK) is fallback_handler
+    assert registry.resolve(Intent.MANAGE_REMINDERS) is fallback_handler
     assert registry.registered_intents == (Intent.CREATE_EVENT,)
 
 

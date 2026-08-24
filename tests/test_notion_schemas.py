@@ -225,7 +225,22 @@ def test_spends_page_matches_workspace_property_payload() -> None:
         "Type": {"select": {"name": "Tools"}},
         "Amount": {"number": 50.0},
         "Currency": {"select": {"name": "EUR"}},
-        "Date": {"date": {"start": "2026-08-14", "end": None, "is_datetime": 0}},
+        "Date": {"date": {"start": "2026-08-14"}},
+    }
+
+
+def test_spends_page_omits_the_optional_note_column_when_unset() -> None:
+    without_note = SpendsPage(
+        place="Studenac",
+        spend_type=SpendType.GROCERY,
+        amount=10.0,
+        spend_date=NotionDateValue(start=date(2026, 8, 14)),
+    )
+    with_note = without_note.model_copy(update={"note": "bread"})
+
+    assert "Note" not in without_note.to_notion_properties()
+    assert with_note.to_notion_properties()["Note"] == {
+        "rich_text": [{"text": {"content": "bread"}}]
     }
 
 
@@ -233,7 +248,7 @@ def test_spends_page_rejects_options_the_workspace_does_not_offer() -> None:
     with pytest.raises(ValidationError):
         SpendsPage(
             place="Studenac",
-            spend_type="Other",
+            spend_type="Groceries",
             amount=10.0,
             spend_date=NotionDateValue(start=date(2026, 8, 14)),
         )
@@ -252,10 +267,12 @@ def test_notion_date_value_rejects_reversed_ranges() -> None:
     with pytest.raises(ValidationError):
         NotionDateValue(start=date(2026, 9, 7), end=date(2026, 9, 1))
 
-    assert NotionDateValue.from_datetime(_WHEN).to_notion_value() == {
-        "start": "2026-08-24",
-        "end": None,
-        "is_datetime": 0,
+    # The API infers precision from ``start`` and rejects both a null ``end``
+    # and the ``is_datetime`` flag the model carries internally.
+    assert NotionDateValue.from_datetime(_WHEN).to_notion_value() == {"start": "2026-08-24"}
+    assert NotionDateValue(start=date(2026, 9, 1), end=date(2026, 9, 7)).to_notion_value() == {
+        "start": "2026-09-01",
+        "end": "2026-09-07",
     }
 
 

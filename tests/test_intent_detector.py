@@ -1,31 +1,21 @@
+"""The detector's contract is mostly about what it refuses to claim.
+
+Anything it returns skips the agent brain entirely, so a pattern that reaches
+too far silently disables tool routing for those messages. Each "deferred" test
+below guards a category that used to be regex-routed and is now the model's job.
+"""
+
 from nova_agent.models.intent import Intent
 from nova_agent.models.message import IncomingMessage
 from nova_agent.services.intent_detector import IntentDetector
 
 
-def test_detect_expense_is_deferred_to_content_classifier() -> None:
-    detector = IntentDetector()
-    message = IncomingMessage(user_id=1, chat_id=1, text="I spent 30 euro on fuel")
-    assert detector.detect_operational(message) is None
-    assert detector.detect(message) == Intent.CHAT
-
-
-def test_detect_russian_expense_is_deferred_to_content_classifier() -> None:
-    detector = IntentDetector()
-    message = IncomingMessage(user_id=1, chat_id=1, text="потратил 23 евро в Studenac")
-    assert detector.detect_operational(message) is None
+def _detect(detector: IntentDetector, text: str) -> Intent | None:
+    return detector.detect_operational(IncomingMessage(user_id=1, chat_id=1, text=text))
 
 
 def test_detect_greeting_intent() -> None:
-    detector = IntentDetector()
-    message = IncomingMessage(user_id=1, chat_id=1, text=" Hello ")
-    assert detector.detect_operational(message) == Intent.GREETING
-
-
-def test_detect_chat_intent_for_questions() -> None:
-    detector = IntentDetector()
-    message = IncomingMessage(user_id=1, chat_id=1, text="How does gravity work?")
-    assert detector.detect_operational(message) == Intent.CHAT
+    assert _detect(IntentDetector(), " Hello ") is Intent.GREETING
 
 
 def test_detect_calendar_intent_for_agenda_queries() -> None:
@@ -39,34 +29,7 @@ def test_detect_calendar_intent_for_agenda_queries() -> None:
         "am I free tomorrow afternoon?",
     )
     for text in phrases:
-        message = IncomingMessage(user_id=1, chat_id=1, text=text)
-        assert detector.detect_operational(message) == Intent.CREATE_EVENT, text
-
-
-def test_remember_phrases_deferred_to_content_classifier() -> None:
-    detector = IntentDetector()
-    phrases = (
-        "remember Ann's birthday Jan 31",
-        "save this: project kickoff notes",
-        "note that I prefer oat milk",
-        "don't forget the dry cleaning",
-    )
-    for text in phrases:
-        message = IncomingMessage(user_id=1, chat_id=1, text=text)
-        assert detector.detect_operational(message) is None, text
-
-
-def test_task_and_reminder_phrases_route_to_capture() -> None:
-    detector = IntentDetector()
-    phrases = (
-        "remind me to call Ann",
-        "i need a reminder to buy flowers for wife",
-        "create reminder for me",
-        "add a todo: buy milk",
-    )
-    for text in phrases:
-        message = IncomingMessage(user_id=1, chat_id=1, text=text)
-        assert detector.detect_operational(message) == Intent.CAPTURE, text
+        assert _detect(detector, text) is Intent.CREATE_EVENT, text
 
 
 def test_detect_calendar_intent_for_delete_by_title() -> None:
@@ -77,88 +40,7 @@ def test_detect_calendar_intent_for_delete_by_title() -> None:
         "remove the wrong birthday event",
     )
     for text in phrases:
-        message = IncomingMessage(user_id=1, chat_id=1, text=text)
-        assert detector.detect_operational(message) == Intent.CREATE_EVENT, text
-
-
-def test_agenda_followups_route_to_calendar_when_context_exists() -> None:
-    detector = IntentDetector(has_calendar_context=lambda user_id, chat_id: True)
-    for text in ("remove it", "delete this", "cancel them all", "move it 1 hour later"):
-        message = IncomingMessage(user_id=1, chat_id=1, text=text)
-        assert detector.detect_operational(message) == Intent.CREATE_EVENT, text
-
-
-def test_agenda_followups_deferred_without_context() -> None:
-    detector = IntentDetector(has_calendar_context=lambda user_id, chat_id: False)
-    message = IncomingMessage(user_id=1, chat_id=1, text="remove it")
-    assert detector.detect_operational(message) is None
-
-
-def test_detect_manage_notes_intent() -> None:
-    detector = IntentDetector()
-    phrases = (
-        "do i have notes about atomic habits book?",
-        "remove notes about atomic habits",
-    )
-    for text in phrases:
-        message = IncomingMessage(user_id=1, chat_id=1, text=text)
-        assert detector.detect_operational(message) == Intent.MANAGE_NOTES, text
-
-
-def test_note_phrases_deferred_to_content_classifier() -> None:
-    detector = IntentDetector()
-    message = IncomingMessage(
-        user_id=1,
-        chat_id=1,
-        text="note that from Monday I should start reading Atomic Habits",
-    )
-    assert detector.detect_operational(message) is None
-
-
-def test_add_note_create_deferred_to_content_classifier() -> None:
-    detector = IntentDetector()
-    message = IncomingMessage(
-        user_id=1,
-        chat_id=1,
-        text="remember dry cleaning pickup on Friday",
-    )
-    assert detector.detect_operational(message) is None
-
-
-def test_detect_manage_reminders_intent() -> None:
-    detector = IntentDetector()
-    phrases = (
-        "delete reminder buy milk",
-        "show my reminders",
-        "show overdue reminders",
-    )
-    for text in phrases:
-        message = IncomingMessage(user_id=1, chat_id=1, text=text)
-        assert detector.detect_operational(message) == Intent.MANAGE_REMINDERS, text
-
-
-def test_spoken_reminder_phrases_still_route_to_capture() -> None:
-    detector = IntentDetector()
-    phrases = (
-        "i need a reminder to review the Flutter course next Saturday",
-        "напомни в субботу повторить flutter",
-        "не забудь про встречу в понедельник",
-    )
-    for text in phrases:
-        message = IncomingMessage(user_id=1, chat_id=1, text=text)
-        assert detector.detect_operational(message) == Intent.CAPTURE, text
-
-
-def test_spoken_note_phrases_deferred_to_classifier() -> None:
-    detector = IntentDetector()
-    phrases = (
-        "add note that i need to repeat all flutter rules",
-        "добавь заметку что мне нужно повторить все правила flutter",
-        "запиши что надо купить мяч",
-    )
-    for text in phrases:
-        message = IncomingMessage(user_id=1, chat_id=1, text=text)
-        assert detector.detect_operational(message) is None, text
+        assert _detect(detector, text) is Intent.CREATE_EVENT, text
 
 
 def test_calendar_agenda_queries_still_beat_meeting_keywords() -> None:
@@ -170,20 +52,18 @@ def test_calendar_agenda_queries_still_beat_meeting_keywords() -> None:
         "Проверь мой календарь",
     )
     for text in phrases:
-        message = IncomingMessage(user_id=1, chat_id=1, text=text)
-        assert detector.detect_operational(message) == Intent.CREATE_EVENT, text
+        assert _detect(detector, text) is Intent.CREATE_EVENT, text
 
 
-def test_create_reminder_still_routes_to_capture_not_manage() -> None:
-    detector = IntentDetector()
-    phrases = (
-        "remind me to buy milk",
-        "create reminder for groceries",
-        "i need a reminder to call Ann",
-    )
-    for text in phrases:
-        message = IncomingMessage(user_id=1, chat_id=1, text=text)
-        assert detector.detect_operational(message) == Intent.CAPTURE, text
+def test_agenda_followups_route_to_calendar_when_context_exists() -> None:
+    detector = IntentDetector(has_calendar_context=lambda user_id, chat_id: True)
+    for text in ("remove it", "delete this", "cancel them all", "move it 1 hour later"):
+        assert _detect(detector, text) is Intent.CREATE_EVENT, text
+
+
+def test_agenda_followups_deferred_without_context() -> None:
+    detector = IntentDetector(has_calendar_context=lambda user_id, chat_id: False)
+    assert _detect(detector, "remove it") is None
 
 
 def test_reminders_followups_route_when_list_context_exists() -> None:
@@ -197,23 +77,74 @@ def test_reminders_followups_route_when_list_context_exists() -> None:
         "Встреча с подругой Иры · 2025-8-22T0:0:00",
     )
     for text in phrases:
-        message = IncomingMessage(user_id=1, chat_id=1, text=text)
-        assert detector.detect_operational(message) == Intent.MANAGE_REMINDERS, text
+        assert _detect(detector, text) is Intent.MANAGE_REMINDERS, text
 
 
 def test_reminders_followups_deferred_without_context() -> None:
     detector = IntentDetector(has_reminders_context=lambda user_id, chat_id: False)
-    message = IncomingMessage(user_id=1, chat_id=1, text="delete it")
-    assert detector.detect_operational(message) is None
+    assert _detect(detector, "delete it") is None
 
 
 def test_reminders_title_fragment_routes_with_list_context() -> None:
     detector = IntentDetector(has_reminders_context=lambda user_id, chat_id: True)
-    message = IncomingMessage(user_id=1, chat_id=1, text="birthday cake")
-    assert detector.detect_operational(message) == Intent.MANAGE_REMINDERS
+    assert _detect(detector, "birthday cake") is Intent.MANAGE_REMINDERS
 
 
 def test_reminders_awaiting_edit_routes_plain_reply() -> None:
     detector = IntentDetector(has_reminders_awaiting=lambda user_id, chat_id: True)
-    message = IncomingMessage(user_id=1, chat_id=1, text="tomorrow at 10:00")
-    assert detector.detect_operational(message) == Intent.MANAGE_REMINDERS
+    assert _detect(detector, "tomorrow at 10:00") is Intent.MANAGE_REMINDERS
+
+
+def test_a_fresh_reminder_list_wins_over_calendar_vocabulary_free_followups() -> None:
+    """Both stores can be warm at once; "delete it" belongs to the newer list."""
+    detector = IntentDetector(
+        has_calendar_context=lambda user_id, chat_id: True,
+        has_reminders_context=lambda user_id, chat_id: True,
+    )
+    assert _detect(detector, "delete it") is Intent.MANAGE_REMINDERS
+    # …but an explicit calendar word still goes to the calendar.
+    assert _detect(detector, "cancel my meeting tomorrow") is Intent.CREATE_EVENT
+
+
+def test_spends_are_deferred_to_the_agent() -> None:
+    detector = IntentDetector()
+    for text in ("I spent 30 euro on fuel", "потратил 23 евро в Studenac"):
+        assert _detect(detector, text) is None, text
+
+
+def test_notes_management_is_deferred_to_the_agent() -> None:
+    detector = IntentDetector()
+    phrases = (
+        "do i have notes about atomic habits book?",
+        "remove notes about atomic habits",
+        "note that I prefer oat milk",
+        "добавь заметку что мне нужно повторить все правила flutter",
+    )
+    for text in phrases:
+        assert _detect(detector, text) is None, text
+
+
+def test_reminder_creation_and_management_are_deferred_to_the_agent() -> None:
+    detector = IntentDetector()
+    phrases = (
+        "remind me to call Ann",
+        "add a todo: buy milk",
+        "напомни в субботу повторить flutter",
+        "delete reminder buy milk",
+        "show my reminders",
+        "show overdue reminders",
+    )
+    for text in phrases:
+        assert _detect(detector, text) is None, text
+
+
+def test_questions_are_deferred_to_the_agent() -> None:
+    detector = IntentDetector()
+    assert _detect(detector, "How does gravity work?") is None
+
+
+def test_detect_falls_back_to_chat_for_unclaimed_messages() -> None:
+    detector = IntentDetector()
+    message = IncomingMessage(user_id=1, chat_id=1, text="I spent 30 euro on fuel")
+
+    assert detector.detect(message) is Intent.CHAT

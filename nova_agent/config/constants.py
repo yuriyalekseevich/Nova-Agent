@@ -118,23 +118,23 @@ NOTION_RETRY_MAX_SECONDS = 8.0
 NOTES_HANDLER_NAME = "notes-handler"
 NOTES_CALLBACK_HANDLER_NAME = "notes-callback-handler"
 NOTES_SEARCH_MAX_RESULTS = 8
-NOTES_LIST_HEADER = "Here are the matching Apple Notes:"
-NOTES_NONE_FOUND_MESSAGE = 'I could not find any Apple Notes matching "{query}".'
+NOTES_LIST_HEADER = "Here are the matching notes:"
+NOTES_NONE_FOUND_MESSAGE = 'I could not find any notes matching "{query}".'
 NOTES_UNAVAILABLE_MESSAGE = (
-    "⚠️ I could not reach Apple Notes right now. Please try again on this Mac."
+    "⚠️ I could not reach Notion right now. Please try again in a moment."
 )
 NOTES_DELETE_CONFIRM_BUTTON_LABEL = "🗑️ Delete"
 NOTES_DELETE_ALL_BUTTON_LABEL = "🗑️ Delete all"
 NOTES_DELETE_KEEP_BUTTON_LABEL = "↩️ Keep"
 NOTES_DELETE_SELECT_BUTTON_LABEL = "🗑️ {title}"
 NOTES_DELETE_HINT = "Tap 🗑️ to remove a note:"
-NOTES_DELETE_CONFIRM_PROMPT = 'Delete this Apple Note?\n\n"{title}"'
+NOTES_DELETE_CONFIRM_PROMPT = 'Delete this note?\n\n"{title}"'
 NOTES_DELETE_ALL_CONFIRM_PROMPT = (
-    "Delete these {count} Apple Notes?\n\n{list}"
+    "Delete these {count} notes?\n\n{list}"
 )
-NOTES_DELETED_MESSAGE = '✅ Deleted from Apple Notes: "{title}"'
-NOTES_DELETED_ALL_MESSAGE = "✅ Deleted {count} notes from Apple Notes."
-NOTES_DELETE_DECLINED_MESSAGE = "👌 Kept in Apple Notes."
+NOTES_DELETED_MESSAGE = '✅ Deleted from Notion: "{title}"'
+NOTES_DELETED_ALL_MESSAGE = "✅ Deleted {count} notes from Notion."
+NOTES_DELETE_DECLINED_MESSAGE = "👌 Kept in Notion."
 NOTES_DELETE_FAILED_MESSAGE = (
     "⚠️ I could not delete that note. Nothing was removed, please try again."
 )
@@ -149,10 +149,10 @@ REMINDERS_CALLBACK_HANDLER_NAME = "reminders-callback-handler"
 REMINDERS_FETCH_MAX = 500
 REMINDERS_PREVIEW_LIMIT = 5
 REMINDERS_SEARCH_MAX_RESULTS = 8
-REMINDERS_NONE_FOUND_MESSAGE = 'I could not find any Apple Reminders matching "{query}".'
-REMINDERS_NONE_OVERDUE_MESSAGE = "I could not find any overdue Apple Reminders."
+REMINDERS_NONE_FOUND_MESSAGE = 'I could not find any reminders matching "{query}".'
+REMINDERS_NONE_OVERDUE_MESSAGE = "I could not find any overdue reminders."
 REMINDERS_UNAVAILABLE_MESSAGE = (
-    "⚠️ I could not reach Apple Reminders right now. Please try again on this Mac."
+    "⚠️ I could not reach Google Tasks right now. Please try again in a moment."
 )
 REMINDERS_QUERY_UNCLEAR_MESSAGE = (
     "Which reminder should I change? For example: "
@@ -203,16 +203,16 @@ REMINDERS_APPLY_ALL_BUTTON_LABEL = "🗑️ Delete all"
 REMINDERS_CONFIRM_BUTTON_LABEL = "🗑️ Delete"
 REMINDERS_CANCEL_BUTTON_LABEL = "↩️ Cancel"
 REMINDERS_CANCELLED_MESSAGE = "👌 No changes made to Reminders."
-REMINDERS_COMPLETED_MESSAGE = '✅ Completed in Apple Reminders: "{name}"'
-REMINDERS_DELETED_MESSAGE = '✅ Deleted from Apple Reminders: "{name}"'
-REMINDERS_DELETED_ALL_MESSAGE = "✅ Deleted {count} reminders from Apple Reminders."
-REMINDERS_DELETE_CONFIRM_PROMPT = 'Delete this Apple Reminder?\n\n"{name}"'
+REMINDERS_COMPLETED_MESSAGE = '✅ Completed in Google Tasks: "{name}"'
+REMINDERS_DELETED_MESSAGE = '✅ Deleted from Google Tasks: "{name}"'
+REMINDERS_DELETED_ALL_MESSAGE = "✅ Deleted {count} reminders from Google Tasks."
+REMINDERS_DELETE_CONFIRM_PROMPT = 'Delete this reminder?\n\n"{name}"'
 REMINDERS_DELETE_ALL_CONFIRM_PROMPT = (
-    "Delete these {count} Apple Reminders?\n\n{list}"
+    "Delete these {count} reminders?\n\n{list}"
 )
-REMINDERS_UPDATED_MESSAGE = '✅ Renamed in Apple Reminders: "{old_name}" → "{new_name}"'
+REMINDERS_UPDATED_MESSAGE = '✅ Renamed in Google Tasks: "{old_name}" → "{new_name}"'
 REMINDERS_RESCHEDULED_MESSAGE = (
-    '✅ Rescheduled in Apple Reminders: "{name}" → {when}'
+    '✅ Rescheduled in Google Tasks: "{name}" → {when}'
 )
 REMINDERS_FAILED_MESSAGE = (
     "⚠️ I could not update that reminder. Nothing was changed, please try again."
@@ -255,4 +255,13 @@ CAPTURE_CONFIRMATION_EXPIRED_MESSAGE = (
 CAPTURE_REQUEST_UNCLEAR_MESSAGE = (
     "I could not work out what you want me to remember. "
     "Could you rephrase it, for example: \"Remember Ann's birthday Jan 31\"?"
+)
+
+AGENT_ROUTER_NAME = "agent-router"
+AGENT_SAVE_SCHEMA_FAILED_MESSAGE = (
+    "⚠️ I couldn't save that to Notion — your {category_label} database is "
+    "missing columns I need. Please check its properties and try again."
+)
+AGENT_UNAVAILABLE_MESSAGE = (
+    "⚠️ I couldn't work out what to do with that just now. Please try again in a moment."
 )
